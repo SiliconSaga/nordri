@@ -157,6 +157,8 @@ Three things about that check, each of which has produced a false "it worked":
   exits non-zero with `field "<newField>" does not exist` on failure — so it
   works in a script without parsing an empty string as either answer.
 
+**Hydrate the seed first, then apply.** The apply un-wedges the sync, and ArgoCD then applies whatever the Git source holds at that moment. If the seed still has the old XRD, the field is removed again within seconds.
+
 This is one of the rare cases where `kubectl apply` over a GitOps-managed resource is
 correct rather than the flapping mistake below — you are applying *the same content
 git already has*, purely to break the ordering cycle, not diverging from it.

@@ -153,6 +153,8 @@ Enables Cloud KMS, creates key ring `openbao` / key `unseal` in the region `clus
 
 Creates bucket `gs://<project>-openbao-backups` in `gcpRegion` (uniform access; an existing bucket elsewhere is refused) with a 30-day lifecycle rule, the `openbao-backup` service account with `objectCreator` and `objectViewer` on that bucket only (no delete, no overwrite: the lifecycle rule is the only thing that removes snapshots), and — once, when Secret `openbao/openbao-backup-s3` is absent — an HMAC key for it, parked in that Secret as `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`. The chart's snapshot agent (CronJob `openbao-snapshot`, enabled by nidavellir's openbao composition) uploads a Raft snapshot daily at 05:00 UTC over the GCS S3-interop endpoint; HMAC rather than Workload Identity because s3cmd speaks only S3, the same reasoning Mimir's MySQL backups document. Re-runs keep an existing Secret; a run that finds keys on the service account but no Secret refuses to mint another and says how to park or retire them. Requires a `gke_*` kubectl context, checked before anything is created.
 
+To test it, `kubectl create job --from=cronjob/openbao-snapshot`. A manual run updates `kube_cronjob_status_last_successful_time`, so it also satisfies snapshot-staleness alert rules.
+
 ### Automated DNS (recommended)
 
 Set these env vars before running `bootstrap.sh` to have DNS updated automatically:
@@ -166,6 +168,8 @@ export NAMECHEAP_DOMAIN=cmdbee.org   # default; override for other domains
 
 The script updates `@` and `*` A records to the Traefik LB IP via the NameCheap API,
 then cert-manager can issue certs as soon as DNS propagates (~1–5 minutes).
+
+> **`setHosts` replaces the domain's whole record set.** The script sends only `@` and `*`, so every other record on the domain is deleted. That's fine on a domain holding nothing else and destructive on one that does (terasology.org). A single-record change needs getHosts → replace one entry → setHosts with all of them.
 
 **One-time NameCheap setup:**
 1. Log in → Profile → Tools → API Access → Enable API
@@ -201,6 +205,15 @@ To push local changes to Gitea without reinstalling anything:
 ```
 
 This re-hydrates both the Nordri and Nidavellir repos and triggers an ArgoCD sync.
+
+**Hydration pushes your local working tree, not GitHub.** Each repo goes up as a forced orphan snapshot of the local checkout, so hydrating from a machine that lacks a change deletes that change from the cluster with no error (an Alertmanager routing change was once rolled back this way). Before hydrating, check that the clone is at or ahead of what's running. Treat uncommitted live cluster config as scheduled for deletion: a hand-set `maturity` in cluster-identity gets regressed by the next full hydrate and tears down Forgejo, so commit identity changes first. A GitHub push alone never reaches the cluster.
+
+**Vendor mirrors carry real history and tags.** `hydrate_vendor_mirrors` (`lib/hydrate.sh`, called by both scripts) pushes each mirror's branches and tags, which is what lets `keycloak-operator` pin `targetRevision: "26.6.3"`. A mirror missing locally only warns ("Run 'ws clone …'"), so a fresh machine needs `ws clone keycloak-k8s-resources` first or the pin never resolves.
+
+**Nidavellir is patched per target on the way in** (`lib/patch-nidavellir.sh`):
+
+- vegvisir points at its env overlay. On homelab the Let's Encrypt wildcard cert never issues, and a websecure listener referencing it goes `Programmed=False (InvalidCertificateRef)`, failing every HTTPS HTTPRoute with `NoMatchingParent`. The homelab overlay uses `traefik-gateway-default-cert` instead.
+- The Tailscale operator hostname is stamped `tailscale-operator-<machine>` on homelab (`-gke` on GKE), so two homelab clusters don't collide on one device name. A rebuilt cluster re-registers the same name, and Tailscale appends `-1` if the old tagged device lingers (tagged nodes don't expire). Delete the operator device on teardown, or register it as ephemeral.
 
 ### Talking to Gitea over a real ingress (skipping port-forward)
 
@@ -238,6 +251,8 @@ but neither script reads it back.
 `bootstrap.sh` *writes* the Secret based on env-var-or-Secret-or-random
 resolution. `update-embedded-git.sh` *reads* only — it fails fast if no
 value is available rather than fabricating one.
+
+`/api/v1/version` returning 200 while `/api/v1/user` returns 401 means the stored credential is stale: reset it with `gitea admin user change-password` (below) rather than reinstalling.
 
 #### Rotating the Gitea admin password
 

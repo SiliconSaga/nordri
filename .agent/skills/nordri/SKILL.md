@@ -38,6 +38,11 @@ These are bootstrap decisions that aren't self-evident from the script:
 - **Helm `--set watchNamespace=""`** is silently ignored on most operators. Use `watchAllNamespaces=true`. (Also covered in sibling `crossplane-compositions`.)
 - **Git Bash MSYS path mangling.** `kubectl exec pod -- /garage <cmd>` from Git Bash converts `/garage` to `C:/Program Files/Git/garage`. Prefix with `MSYS_NO_PATHCONV=1` or run from PowerShell. Bootstrap already does this internally; manual ad-hoc `kubectl exec` commands need the same treatment.
 - **Garage `replicationFactor > node count`.** Homelab is single-node (layout 1/1). Multi-node homelab needs `replicationFactor` adjusted via Garage chart values override.
+- **Garage 2.x `key info` prints "(redacted)"** unless given `--show-secret`; a re-run once wrote that literal into `velero-credentials`. Look keys up by ID, not name, so re-runs don't mint duplicates (`lib/garage.sh` does both).
+- **Helm 4 applies server-side**, so a re-run against an ArgoCD-adopted release conflicts on field ownership. `bootstrap.sh` passes `--force-conflicts` on helm 4+; a manual `helm upgrade` needs it too.
+- **Rendering an overlay by hand:** `kubectl kustomize --load-restrictor LoadRestrictionsNone`, matching ArgoCD's `kustomize.buildOptions`. Without it the render fails where ArgoCD's succeeds.
+- **A dead admission webhook outlives its Helm release.** Longhorn's PVC webhook (`failurePolicy: Fail`) blocked CREATE, and UPDATE too via the scheduler's VolumeBinding PreBind on WaitForFirstConsumer PVCs. Uninstalling left the webhook configurations behind; delete them by hand. Retiring a component also means grepping out its tests (kuttl asserts), which diff review won't catch.
+- **Every rebuild is a `bootstrap.sh` regression test.** It's rare-path code and drifts unseen: `rdctl shell` does no shell parsing (wrap compound commands in `sh -c`), and a Gitea repo needs `auto_init` for a resolvable HEAD.
 
 ## Where to Read the Current State
 

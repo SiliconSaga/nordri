@@ -174,6 +174,8 @@ scripts/argo-settle.sh
 
 The seed's storage is ephemeral by design, so a seed that lost its repositories only needs the re-hydrate above. A seed whose Helm release is broken or in an older shape is reinstalled in bootstrap's exact shape, keeping its admin password, with `scripts/reseed-gitea.sh <gke|homelab>`, then re-hydrated.
 
+Running the live GKE cluster (autoscaler quirks, request-bound capacity, Cloud Logging exclusions): [docs/gke-operations.md](docs/gke-operations.md).
+
 ### 2. Validation (`validate.py`)
 To verify the health of all platform components (Pods, Ingress, Storage):
 ```bash

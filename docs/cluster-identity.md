@@ -136,6 +136,8 @@ To add one:
    `{{ $identity.objectStoreEndpoint }}`.
 3. Update this doc.
 
+**Only Crossplane compositions can read it.** The EnvironmentConfig is reached through `function-environment-configs`, so a plain Kustomize app (vegvisir, say) cannot see it. Environment splits for those need Kustomize overlays plus a hydration-time path choice (see `lib/patch-nidavellir.sh`), not "read cluster-identity".
+
 Avoid putting per-claim or per-workload settings here. Cluster identity is
 about cluster-wide facts; resource sizing, retention, feature flags belong on
 the claim.
