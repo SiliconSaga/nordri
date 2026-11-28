@@ -42,6 +42,20 @@ _pred_ops_done() { awk -F'\t' '$1!="" && ($4=="Running" || $4=="Terminating" || 
 argo_wait_settled() { argo_wait "${1:-900}" "settled (not Unknown)" _pred_settled; }
 argo_wait_synced_healthy() { argo_wait "${1:-900}" "Synced and Healthy" _pred_synced_healthy; }
 argo_wait_operations_done() { argo_wait "${1:-900}" "done syncing" _pred_ops_done; }
+
+# Names of the Applications not Healthy right now, one per line (nothing when
+# every one is): migrate.sh's pre-check, before it changes anything. A failed
+# query is a failure (status 1, the error on stderr), never an empty list.
+_pred_unhealthy_names() { awk -F'\t' '$1!="" && $3!="Healthy" {print $1}'; }
+argo_unhealthy_apps() {
+    local rows errf
+    errf=$(mktemp) || return 1
+    if ! rows=$(_argo_rows "$ARGO_REQUEST_TIMEOUT" 2>"$errf"); then
+        echo "❌ could not list the Applications in $ARGO_NS:" >&2; cat "$errf" >&2; rm -f "$errf"; return 1
+    fi
+    rm -f "$errf"
+    _pred_unhealthy_names <<< "$rows"
+}
 argo_hard_refresh_all() { kubectl annotate applications.argoproj.io -n "$ARGO_NS" --all argocd.argoproj.io/refresh=hard --overwrite >/dev/null; }
 
 # Block until no Application still carries the refresh annotation: ArgoCD removes

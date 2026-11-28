@@ -135,4 +135,15 @@ check "ops: .operation set before the phase reads Running counts" "[[ \"\$(ops_n
 check "ops: done with no .operation is 0" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t\n')\" == 0 ]]"
 check "the rows query carries .operation" "grep -qF '{.operation}' \"\$root/lib/argo.sh\""
 
+# the health pre-check: names of the Applications not Healthy, and a list that
+# cannot be read is a failure, never "all healthy"
+unh_n() { ( . "$root/lib/argo.sh"; _pred_unhealthy_names <<< "$1" ); }
+check "unhealthy: Degraded and Progressing are named, Healthy is not" "[[ \"\$(unh_n \$'a\tSynced\tHealthy\t\t\t\nb\tSynced\tDegraded\t\t\t\nc\tOutOfSync\tProgressing\t\t\t\n')\" == \$'b\nc' ]]"
+check "unhealthy: a row with no health yet is named" "[[ \"\$(unh_n \$'a\tSynced\t\t\t\t\n')\" == a ]]"
+printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tSynced\tDegraded\t\t\t\n' > "$STUB_STATE"
+( . "$root/lib/argo.sh"; argo_unhealthy_apps ) > "$work/unh" 2>&1; rc=$?
+check "argo_unhealthy_apps lists the unhealthy names" "[[ $rc -eq 0 ]] && [[ \"\$(cat \"\$work/unh\")\" == b ]]"
+( export STUB_GET_ERR='Unable to connect to the server'; . "$root/lib/argo.sh"; argo_unhealthy_apps ) > "$work/unh" 2>&1; rc=$?
+check "argo_unhealthy_apps fails loud when the list cannot be read" "[[ $rc -eq 1 ]] && grep -q 'could not list' \"\$work/unh\" && grep -q 'Unable to connect' \"\$work/unh\""
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

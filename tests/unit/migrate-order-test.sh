@@ -35,7 +35,8 @@ argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all"; }
 argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; [[ "${STUB_FAIL_FINALIZER:-}" != "$1" ]]; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; [[ "${STUB_FAIL_HOLD:-}" != "$1" ]]; }
-argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }'
+argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; printf "%s" "${STUB_UNHEALTHY-}"; [[ -z "${STUB_UNHEALTHY_FAIL:-}" ]]; }'
 stub scripts/identity.sh 'echo "CALL identity.sh $* takeover=${IDENTITY_TAKEOVER_ENVCONFIG:-0}"'
 
 # The policy override reads STUB_OVERRIDE; with STUB_OVERRIDE_FLIP set, a patch of
@@ -115,6 +116,7 @@ check "the second identity apply follows argo_wait_operations_done" "[[ '$ops' -
 check "argo_wait_synced_healthy is after the second identity apply" "[[ '$i2' -lt '$sh' ]]"
 check "argo_wait_synced_healthy is the last call" "[[ '$lastcall' == *argo_wait_synced_healthy* ]]"
 check "the dry run pushes nothing" "! grep -q 'CALL hydrate_' \"\$work/out\""
+check "the health pre-check runs before anything changes" "[[ \$(first 'CALL argo_unhealthy_apps') -lt \$(first '1/8') && \$(first 'CALL argo_unhealthy_apps') -lt \$(first 'CALL identity.sh') ]] && grep -q 'every Application is Healthy' \"\$work/out\""
 
 # Critical 1: the old parents' self-heal re-adds the finalizer before the Git
 # switch, so each of the three is also held with Prune=false in step 3, and the
@@ -129,6 +131,15 @@ for app in tailscale-operator vegvisir velero; do
 done
 check "the first identity apply does not take the EnvironmentConfig over" "[[ \$(first 'CALL identity.sh apply realm-x homelab-prod takeover=0') == '$i1' ]]"
 check "the second identity apply asks for the take-over" "[[ \$(last 'CALL identity.sh apply realm-x homelab-prod takeover=1') == '$i2' ]]"
+
+# Applications not Healthy before the run: refused by name, before step 1; the
+# override goes on with a warning; an unreadable list is a refusal, not health.
+STUB_UNHEALTHY=$'openbao\nlonghorn' run realm-x homelab-prod; rc=$?
+check "unhealthy Applications are refused before anything changes" "[[ $rc -eq 1 ]] && grep -q 'not Healthy now: openbao longhorn\\.' \"\$work/out\" && grep -q 'MIGRATE_ACCEPT_UNHEALTHY' \"\$work/out\" && ! grep -q '1/8' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
+STUB_UNHEALTHY=openbao MIGRATE_ACCEPT_UNHEALTHY=1 run realm-x homelab-prod; rc=$?
+check "MIGRATE_ACCEPT_UNHEALTHY=1 goes on with a warning" "[[ $rc -eq 0 ]] && grep -q 'Going on as MIGRATE_ACCEPT_UNHEALTHY' \"\$work/out\" && grep -q 'CALL argo_wait_synced_healthy' \"\$work/out\""
+STUB_UNHEALTHY_FAIL=1 run realm-x homelab-prod; rc=$?
+check "an unreadable Application list is refused, never read as healthy" "[[ $rc -eq 1 ]] && ! grep -q '1/8' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
 
 # Policy override off: migrate sets it, restarts the applicationset controller and
 # re-reads; a cluster where the flag does not take (the argocd Application
@@ -232,7 +243,8 @@ argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all"; }
 argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; }
-argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; if [[ "$1" == vegvisir ]]; then n=$(( ${n:-0} + 1 )); [[ $n -lt 2 ]]; fi; }'
+argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; if [[ "$1" == vegvisir ]]; then n=$(( ${n:-0} + 1 )); [[ $n -lt 2 ]]; fi; }
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }'
 run realm-x homelab-prod; rc=$?
 check "a failed second finalizer pass exits non-zero" "[[ $rc -ne 0 ]]"
 check "the second pass was attempted" "[[ \$(grep -c 'CALL argo_remove_finalizer vegvisir' \"\$work/out\") -eq 2 ]]"
@@ -248,7 +260,8 @@ argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all"; }
 argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
-argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; }'
+argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; }
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }'
 count() { grep -c -F -- "$1" "$work/out"; }
 
 # (a) homelab, no tailnet node: vegvisir adopted; tailscale-operator orphaned; velero untouched

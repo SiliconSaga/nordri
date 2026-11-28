@@ -19,6 +19,8 @@
 # MIGRATE_SKIP_HYDRATE=1 is a test seam, not a dry run: it skips only the hydrate.
 # Every other step (identity, finalizers, orgs, Service, root Applications,
 # refreshes) still changes the cluster.
+# MIGRATE_ACCEPT_UNHEALTHY=1 goes past the pre-check that refuses while any
+# Application is not Healthy (step 8 would time out on it after the switch).
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 . "$SCRIPT_DIR/lib/gitea.sh"; . "$SCRIPT_DIR/lib/hydrate.sh"; . "$SCRIPT_DIR/lib/identity.sh"
@@ -121,6 +123,26 @@ if [[ "$TARGET" == "gke" ]]; then
         fi
         echo "   velero: every object under $VELERO_BUCKET/$top/ is present under $VELERO_BUCKET/$CLUSTER/$top/ too"
     done
+fi
+
+# Step 8 waits for every Application to be Synced and Healthy, with no exception.
+# One that is unhealthy today for a reason the migration does not touch (a sealed
+# OpenBao, an add-on the old Git still declares and the new one drops) stays so
+# and times that wait out after the Git switch. Refused here, before anything
+# changes, where fixing it costs a re-run and nothing else. MIGRATE_ACCEPT_UNHEALTHY=1
+# goes on with a warning, for the case where the migration itself is the fix (an
+# operator it re-creates under its identity name).
+UNHEALTHY="$(argo_unhealthy_apps)" || exit 1
+if [[ -n "$UNHEALTHY" ]]; then
+    if [[ "${MIGRATE_ACCEPT_UNHEALTHY:-0}" == "1" ]]; then
+        echo "⚠️  Applications not Healthy now: ${UNHEALTHY//$'\n'/ }. Going on as MIGRATE_ACCEPT_UNHEALTHY asks; step 8 waits for them."
+    else
+        echo "❌ Applications not Healthy now: ${UNHEALTHY//$'\n'/ }. Step 8 waits for every Application to be Synced and Healthy after the Git switch, and what is unhealthy for a reason the migration does not touch stays unhealthy." >&2
+        echo "   Fix them first (a sealed OpenBao: lib/openbao.sh openbao_ensure_unsealed; an add-on the new Git drops: delete its Application), or MIGRATE_ACCEPT_UNHEALTHY=1 when the migration itself is the fix." >&2
+        exit 1
+    fi
+else
+    echo "   every Application is Healthy"
 fi
 
 echo "1/8 ApplicationSet policy override"

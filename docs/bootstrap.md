@@ -35,7 +35,7 @@ Both this script and `update-embedded-git.sh` use plain `kubectl`, which follows
   `spec.source.repoURL` is not under `http://git.gitops.svc.cluster.local:3000/`,
   a re-run would switch Git with no finalizer step and the prune would
   delete what the old Applications deployed. Run
-  `scripts/migrate.sh <realm> <cluster>` on that cluster instead.
+  `scripts/migrate.sh <realm> <cluster>` on that cluster instead; it refuses while any Application is not Healthy, since its last step waits for all of them (`MIGRATE_ACCEPT_UNHEALTHY=1` goes on with a warning).
 - Creates the realm's orgs and the repos (nordri, nidavellir, mimir, heimdall, the realm) in Gitea via API
 - Hydrates the repos from local checkouts exactly as they are; each hydration commit carries a `Source-Commit: <sha>` trailer
 - Nidavellir is expected as a sibling directory; override with `NIDAVELLIR_DIR`
