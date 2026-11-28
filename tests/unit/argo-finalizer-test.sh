@@ -140,6 +140,10 @@ check "the rows query carries .operation" "grep -qF '{.operation}' \"\$root/lib/
 unh_n() { ( . "$root/lib/argo.sh"; _pred_unhealthy_names <<< "$1" ); }
 check "unhealthy: Degraded and Progressing are named, Healthy is not" "[[ \"\$(unh_n \$'a\tSynced\tHealthy\t\t\t\nb\tSynced\tDegraded\t\t\t\nc\tOutOfSync\tProgressing\t\t\t\n')\" == \$'b\nc' ]]"
 check "unhealthy: a row with no health yet is named" "[[ \"\$(unh_n \$'a\tSynced\t\t\t\t\n')\" == a ]]"
+oos_n() { ( . "$root/lib/argo.sh"; _pred_outofsync_names <<< "$1" ); }
+check "outofsync: Healthy but OutOfSync is named; unhealthy rows are left to the health check" "[[ \"\$(oos_n \$'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\t\t\t\nc\tOutOfSync\tDegraded\t\t\t\n')\" == b ]]"
+( export STUB_GET_ERR='Unable to connect to the server'; . "$root/lib/argo.sh"; argo_outofsync_apps ) > "$work/unh" 2>&1; rc=$?
+check "argo_outofsync_apps fails loud when the list cannot be read" "[[ $rc -eq 1 ]] && grep -q 'could not list' \"\$work/unh\""
 printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tSynced\tDegraded\t\t\t\n' > "$STUB_STATE"
 ( . "$root/lib/argo.sh"; argo_unhealthy_apps ) > "$work/unh" 2>&1; rc=$?
 check "argo_unhealthy_apps lists the unhealthy names" "[[ $rc -eq 0 ]] && [[ \"\$(cat \"\$work/unh\")\" == b ]]"

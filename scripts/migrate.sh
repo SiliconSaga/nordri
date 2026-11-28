@@ -144,6 +144,12 @@ if [[ -n "$UNHEALTHY" ]]; then
 else
     echo "   every Application is Healthy"
 fi
+# Sync status is read against the old Git, which step 6 replaces, so OutOfSync is
+# a warning, not a refusal: a diff that does not converge for a reason of its own
+# (a defaulting webhook, a field the manifest lacks) stays OutOfSync after the
+# switch too, and step 8 waits on it.
+OUTOFSYNC="$(argo_outofsync_apps)" || exit 1
+[[ -z "$OUTOFSYNC" ]] || echo "⚠️  OutOfSync against the old Git now: ${OUTOFSYNC//$'\n'/ }. Step 6 replaces that Git; a diff that does not converge for another reason holds step 8."
 
 echo "1/8 ApplicationSet policy override"
 # The ApplicationSets' applicationsSync: create-update is honoured only with

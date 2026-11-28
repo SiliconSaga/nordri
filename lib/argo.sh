@@ -43,19 +43,27 @@ argo_wait_settled() { argo_wait "${1:-900}" "settled (not Unknown)" _pred_settle
 argo_wait_synced_healthy() { argo_wait "${1:-900}" "Synced and Healthy" _pred_synced_healthy; }
 argo_wait_operations_done() { argo_wait "${1:-900}" "done syncing" _pred_ops_done; }
 
-# Names of the Applications not Healthy right now, one per line (nothing when
-# every one is): migrate.sh's pre-check, before it changes anything. A failed
-# query is a failure (status 1, the error on stderr), never an empty list.
+# migrate.sh's pre-checks, before it changes anything: the names of the
+# Applications not Healthy right now, and of those Healthy but not Synced, one
+# per line (nothing when none). Health is the refusal: it survives the Git
+# switch. Sync status describes the old Git, which step 6 replaces, so it is a
+# warning; only a diff that does not converge for another reason (a webhook
+# adding fields the manifest lacks) outlives the switch, and that is what the
+# warning is for. A failed query is a failure (status 1, the error on stderr),
+# never an empty list.
 _pred_unhealthy_names() { awk -F'\t' '$1!="" && $3!="Healthy" {print $1}'; }
-argo_unhealthy_apps() {
-    local rows errf
+_pred_outofsync_names() { awk -F'\t' '$1!="" && $3=="Healthy" && $2!="Synced" {print $1}'; }
+_argo_names_where() {
+    local pred="$1" rows errf
     errf=$(mktemp) || return 1
     if ! rows=$(_argo_rows "$ARGO_REQUEST_TIMEOUT" 2>"$errf"); then
         echo "❌ could not list the Applications in $ARGO_NS:" >&2; cat "$errf" >&2; rm -f "$errf"; return 1
     fi
     rm -f "$errf"
-    _pred_unhealthy_names <<< "$rows"
+    "$pred" <<< "$rows"
 }
+argo_unhealthy_apps() { _argo_names_where _pred_unhealthy_names; }
+argo_outofsync_apps() { _argo_names_where _pred_outofsync_names; }
 argo_hard_refresh_all() { kubectl annotate applications.argoproj.io -n "$ARGO_NS" --all argocd.argoproj.io/refresh=hard --overwrite >/dev/null; }
 
 # Block until no Application still carries the refresh annotation: ArgoCD removes

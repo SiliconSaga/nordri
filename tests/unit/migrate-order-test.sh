@@ -36,7 +36,8 @@ argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; [[ "${STUB_FAIL_FINALIZER:-}" != "$1" ]]; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; [[ "${STUB_FAIL_HOLD:-}" != "$1" ]]; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
-argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; printf "%s" "${STUB_UNHEALTHY-}"; [[ -z "${STUB_UNHEALTHY_FAIL:-}" ]]; }'
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; printf "%s" "${STUB_UNHEALTHY-}"; [[ -z "${STUB_UNHEALTHY_FAIL:-}" ]]; }
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; printf "%s" "${STUB_OUTOFSYNC-}"; }'
 stub scripts/identity.sh 'echo "CALL identity.sh $* takeover=${IDENTITY_TAKEOVER_ENVCONFIG:-0}"'
 
 # The policy override reads STUB_OVERRIDE; with STUB_OVERRIDE_FLIP set, a patch of
@@ -140,6 +141,8 @@ STUB_UNHEALTHY=openbao MIGRATE_ACCEPT_UNHEALTHY=1 run realm-x homelab-prod; rc=$
 check "MIGRATE_ACCEPT_UNHEALTHY=1 goes on with a warning" "[[ $rc -eq 0 ]] && grep -q 'Going on as MIGRATE_ACCEPT_UNHEALTHY' \"\$work/out\" && grep -q 'CALL argo_wait_synced_healthy' \"\$work/out\""
 STUB_UNHEALTHY_FAIL=1 run realm-x homelab-prod; rc=$?
 check "an unreadable Application list is refused, never read as healthy" "[[ $rc -eq 1 ]] && ! grep -q '1/8' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
+STUB_OUTOFSYNC=$'keycloak\nlayer4-fundamentals' run realm-x homelab-prod; rc=$?
+check "OutOfSync Applications are warned about, not refused" "[[ $rc -eq 0 ]] && grep -q 'OutOfSync against the old Git now: keycloak layer4-fundamentals\\.' \"\$work/out\" && grep -q '1/8' \"\$work/out\""
 
 # Policy override off: migrate sets it, restarts the applicationset controller and
 # re-reads; a cluster where the flag does not take (the argocd Application
@@ -244,7 +247,8 @@ argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; if [[ "$1" == vegvisir ]]; then n=$(( ${n:-0} + 1 )); [[ $n -lt 2 ]]; fi; }
-argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }'
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }'
 run realm-x homelab-prod; rc=$?
 check "a failed second finalizer pass exits non-zero" "[[ $rc -ne 0 ]]"
 check "the second pass was attempted" "[[ \$(grep -c 'CALL argo_remove_finalizer vegvisir' \"\$work/out\") -eq 2 ]]"
@@ -261,7 +265,8 @@ argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed $1"; }
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; }
-argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }'
+argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }'
 count() { grep -c -F -- "$1" "$work/out"; }
 
 # (a) homelab, no tailnet node: vegvisir adopted; tailscale-operator orphaned; velero untouched
