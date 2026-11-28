@@ -69,6 +69,7 @@ check "reseed refuses a realm that is not a DNS-1123 label" "[[ $rc -eq 1 && \"\
 out=$(bash "$root/scripts/reseed-gitea.sh" realm-x 'Bad_Cluster' 2>&1); rc=$?
 check "reseed refuses a cluster that is not a DNS-1123 label" "[[ $rc -eq 1 && \"\$out\" == *'DNS-1123'* ]]"
 check "docs match the code: --target forgejo is refused on any prod cluster" "! grep -q 'refused on a graduated .prod. cluster' \"$root/CLAUDE.md\" \"$root/docs/bootstrap.md\" && ! grep -q 'Refused$' \"$root/update-embedded-git.sh\""
+check "update --target forgejo leaves the vendor mirrors to Forgejo (its pull mirrors are read-only)" "grep -q 'left to Forgejo' \"$root/update-embedded-git.sh\" && grep -qF 'TARGET_SERVER\" == \"seed\" ]]; then' \"$root/update-embedded-git.sh\""
 # Behaviour of refuse_old_code_cluster, extracted and run against a kubectl stub.
 # K_CRD_ERR: error text for the CRD get (empty = installed); K_APP_FAIL=1: the
 # application get fails; K_ROW: what the nordri-root get prints; K_ALL: what the

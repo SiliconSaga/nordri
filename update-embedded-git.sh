@@ -200,8 +200,15 @@ hydrate_working_tree_repo "$MIMIR_DIR" "$GITOPS_ORG" "$MIMIR_GITEA_REPO" "Update
 hydrate_working_tree_repo "$HEIMDALL_DIR" "$GITOPS_ORG" "$HEIMDALL_GITEA_REPO" "Update of heimdall"
 
 # Vendor mirrors: push real history + tags so in-cluster apps can pin exact
-# upstream refs. See lib/hydrate.sh for the heads-vs-tags prune rationale.
-hydrate_vendor_mirrors "$GITOPS_VENDOR_ORG" "$VENDOR_MIRRORS"
+# upstream refs (lib/hydrate.sh has the heads-vs-tags prune rationale). The seed
+# only: on Forgejo the configure Job makes them read-only pull mirrors that
+# Forgejo refreshes itself, and a push there is refused with "mirror repository
+# is read-only" (Idunn, 2026-11-28), which used to end the run before the realm.
+if [[ "$TARGET_SERVER" == "seed" ]]; then
+    hydrate_vendor_mirrors "$GITOPS_VENDOR_ORG" "$VENDOR_MIRRORS"
+else
+    echo "   vendor mirrors: left to Forgejo's own pull mirrors"
+fi
 
 # The whole realm checkout, so ArgoCD re-syncs realm-owned config. (The realm
 # root Application itself is applied by bootstrap.sh.)

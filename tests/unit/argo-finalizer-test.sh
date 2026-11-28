@@ -134,6 +134,12 @@ check "ops: Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tRunning\t\t\
 check "ops: .operation set before the phase reads Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t{\"sync\":{}}\n')\" == a ]]"
 check "ops: done with no .operation prints nothing" "[[ -z \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t\n')\" ]]"
 check "synced-healthy: the stragglers are named" "[[ \"\$( ( . \"\$root/lib/argo.sh\"; _pred_synced_healthy <<< \$'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\t\t\t\nc\tSynced\tDegraded\t\t\t\n' ) )\" == \$'b\nc' ]]"
+# a wait that times out names the stragglers on one line and details each from
+# one list request (the stub answers every get with the same rows)
+printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\tRunning\t\t\nc\tSynced\tDegraded\tFailed\t\t\n' > "$STUB_STATE"
+( . "$root/lib/argo.sh"; argo_wait 0 "Synced and Healthy" _pred_synced_healthy ) > "$work/unh" 2>&1; rc=$?
+check "timeout: the stragglers are named on the timeout line" "[[ $rc -eq 1 ]] && grep -q 'Still not there: b c' \"\$work/unh\""
+check "timeout: each straggler gets one detail line, from a single list request" "grep -q '^   b: OutOfSync' \"\$work/unh\" && grep -q '^   c: Synced' \"\$work/unh\" && ! grep -q '^   a:' \"\$work/unh\" && [[ \$(grep -c 'KUBECTL get application' \"\$STUB_LOG\") -eq 2 ]]"
 check "the rows query carries .operation" "grep -qF '{.operation}' \"\$root/lib/argo.sh\""
 
 # the health pre-check: names of the Applications not Healthy, and a list that

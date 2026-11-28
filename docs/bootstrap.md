@@ -205,7 +205,7 @@ To push local changes to Gitea without reinstalling anything:
 ./update-embedded-git.sh <realm> [--target forgejo|seed]
 ```
 
-This re-hydrates the Nordri, Nidavellir, Mimir and Heimdall repos, the vendor mirrors and the realm, and triggers an ArgoCD sync. The target defaults to whatever the `gitops/git` Service points at; `--target forgejo` pushes to the cluster's Forgejo instead and is refused on every `prod` cluster (a graduated one's Forgejo is written only by its puller); `--target seed` pushes to the seed Gitea even on a graduated cluster, where the Service points at Forgejo (this is what `scripts/reseed-gitea.sh` prints, so the reinstalled seed is the one that gets filled).
+This re-hydrates the Nordri, Nidavellir, Mimir and Heimdall repos, the vendor mirrors and the realm, and triggers an ArgoCD sync. The target defaults to whatever the `gitops/git` Service points at; `--target forgejo` pushes to the cluster's Forgejo instead and is refused on every `prod` cluster (a graduated one's Forgejo is written only by its puller) and leaves the vendor mirrors to Forgejo's own read-only pull mirrors; `--target seed` pushes to the seed Gitea even on a graduated cluster, where the Service points at Forgejo (this is what `scripts/reseed-gitea.sh` prints, so the reinstalled seed is the one that gets filled).
 
 ### Talking to Gitea over a real ingress (skipping port-forward)
 

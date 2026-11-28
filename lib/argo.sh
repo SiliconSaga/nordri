@@ -23,7 +23,7 @@ _argo_rows() {
 # what is left of the deadline, and by ARGO_REQUEST_TIMEOUT at most. A failed
 # query is reported as a failure, never as "nothing unsettled".
 argo_wait() {
-    local timeout="$1" label="$2" pred="$3" start elapsed remaining bounded rows names n a
+    local timeout="$1" label="$2" pred="$3" start elapsed remaining bounded rows names n detail
     start=$(date +%s)
     while true; do
         elapsed=$(( $(date +%s) - start )); remaining=$(( timeout - elapsed ))
@@ -37,11 +37,12 @@ argo_wait() {
             echo "   ${elapsed}s: query failed" >&2
         fi
         if [[ "$elapsed" -ge "$timeout" ]]; then
-            echo "❌ Timeout after ${timeout}s waiting for Applications to be $label. Still not there (sync health phase: message):" >&2
-            while IFS= read -r a; do
-                [[ -n "$a" ]] || continue
-                echo "   $a: $(kubectl get application -n "$ARGO_NS" "$a" --request-timeout="${ARGO_REQUEST_TIMEOUT}s" -o jsonpath='{.status.sync.status} {.status.health.status} {.status.operationState.phase}: {.status.operationState.message}' 2>/dev/null | tr -d '\r')" >&2
-            done <<< "${names:-}"
+            # The names stand on their own; the detail (sync health phase: message)
+            # is one bounded request for every Application, never one per name.
+            echo "❌ Timeout after ${timeout}s waiting for Applications to be $label. Still not there: ${names//$'\n'/ }" >&2
+            if detail=$(kubectl get applications -n "$ARGO_NS" --request-timeout="${ARGO_REQUEST_TIMEOUT}s" -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.sync.status} {.status.health.status} {.status.operationState.phase}: {.status.operationState.message}{"\n"}{end}' 2>/dev/null); then
+                awk -F'\t' -v want=" ${names//$'\n'/ } " 'index(want, " " $1 " ") { print "   " $1 ": " substr($0, length($1) + 2) }' <<< "${detail//$'\r'/}" >&2
+            fi
             return 1
         fi
         sleep 20
