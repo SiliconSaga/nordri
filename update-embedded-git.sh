@@ -2,7 +2,7 @@
 set -e
 
 # Nordri Update Script
-# Usage: ./update-embedded-git.sh <realm> [--target forgejo]
+# Usage: ./update-embedded-git.sh <realm> [--target forgejo|seed]
 # Purpose: Re-hydrates and pushes the checkouts to the cluster's Git server
 #          without reinstalling Gitea, ArgoCD, or other components. Nothing is
 #          rewritten on the way in: every per-cluster value lives in the
@@ -12,10 +12,12 @@ set -e
 #
 #   <realm>            the owning realm (checkout at ../../realms/<realm>, or REALM_DIR)
 #   --target forgejo   push to the cluster's Forgejo instead of the seed Gitea.
-#                      Default (no --target): whatever the gitops/git Service
-#                      points at. forgejo is the only value. Refused on every
-#                      prod cluster: a prod Forgejo, once graduated, is written
-#                      only by its puller.
+#                      Refused on every prod cluster: a prod Forgejo, once
+#                      graduated, is written only by its puller.
+#   --target seed      push to the seed Gitea even where the gitops/git Service
+#                      points at Forgejo (a graduated cluster): fills the
+#                      rollback target, which nothing the cluster reads.
+#                      Default (no --target): whatever the Service points at.
 #
 # Optional environment overrides:
 #
@@ -71,13 +73,13 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Validate args before anything that touches the cluster, so wrong inputs
 # fail with a usage message instead of an obscure k8s/credential error.
 REALM="${1:-}"; TARGET_ARG=""
-USAGE="Usage: ./update-embedded-git.sh <realm> [--target forgejo]"
+USAGE="Usage: ./update-embedded-git.sh <realm> [--target forgejo|seed]"
 [[ -n "$REALM" ]] || { echo "$USAGE"; exit 1; }
 shift
 while [[ $# -gt 0 ]]; do case "$1" in
     --target)
         [[ $# -ge 2 && -n "$2" ]] || { echo "❌ --target needs a value. $USAGE" >&2; exit 1; }
-        [[ "$2" == "forgejo" ]] || { echo "❌ --target must be forgejo (or omitted, to follow the gitops/git Service). $USAGE" >&2; exit 1; }
+        [[ "$2" == "forgejo" || "$2" == "seed" ]] || { echo "❌ --target must be forgejo or seed (or omitted, to follow the gitops/git Service). $USAGE" >&2; exit 1; }
         TARGET_ARG="$2"; shift 2 ;;
     *) echo "❌ unknown argument '$1'. $USAGE" >&2; exit 1 ;;
 esac; done
@@ -114,6 +116,9 @@ git_target="$(gitops_git_service_target)" || exit 1
 if [[ "$TARGET_ARG" == "forgejo" ]]; then
     [[ "$ROLE" != "prod" ]] || { echo "❌ --target forgejo is refused on a prod cluster ($CLUSTER)." >&2; exit 1; }
     TARGET_SERVER=forgejo
+elif [[ "$TARGET_ARG" == "seed" ]]; then
+    TARGET_SERVER=seed
+    [[ "$git_target" != "$GIT_FORGEJO_SERVICE" ]] || echo "   The git Service points at Forgejo: this fills the seed only, the rollback target, which nothing on the cluster reads until graduate.sh rolls back to it."
 elif [[ "$git_target" == "$GIT_FORGEJO_SERVICE" ]]; then
     if [[ "$ROLE" == "prod" ]]; then
         echo "❌ cluster $CLUSTER has graduated: its Forgejo is written only by its puller. Change GitHub instead." >&2; exit 1

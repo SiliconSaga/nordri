@@ -28,7 +28,9 @@ set -eo pipefail
 #   GITEA_CHART_VERSION  pin the chart version (default: latest)
 #   KUBE_CONTEXT         the context this run is for; see lib/kube-context.sh
 #
-# Afterwards, re-hydrate: ./update-embedded-git.sh <realm>
+# Afterwards, re-hydrate: ./update-embedded-git.sh <realm> --target seed
+# (with no --target the hydrate follows the gitops/git Service, which on a
+# graduated cluster is Forgejo, not the seed just reinstalled).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 . "$SCRIPT_DIR/lib/gitea.sh"
@@ -106,10 +108,12 @@ if [[ -z "$LIVE_CLUSTER" ]]; then
     echo "   This cluster has no identity ConfigMap yet, and update-embedded-git.sh refuses a cluster without one. Write it first:"
     echo "   scripts/identity.sh apply $REALM $CLUSTER"
 fi
+# --target seed names the seed explicitly: without it the hydrate follows the
+# gitops/git Service, and on a graduated cluster that is Forgejo.
 if [[ "$GITEA_PASS_FROM_ENV" -eq 1 ]]; then
-    echo "   ./update-embedded-git.sh $REALM   — with GITEA_PASS exported to the same value, as for this run"
+    echo "   ./update-embedded-git.sh $REALM --target seed   — with GITEA_PASS exported to the same value, as for this run"
     echo "   The $GITEA_CREDENTIALS_NAMESPACE/$GITEA_CREDENTIALS_SECRET Secret was not updated, so without GITEA_PASS the hydrate would read a password this Gitea no longer accepts."
     echo "   Set it without echo ('read -rs GITEA_PASS; export GITEA_PASS'), not inline on the command line, where shell history keeps it."
 else
-    echo "   ./update-embedded-git.sh $REALM"
+    echo "   ./update-embedded-git.sh $REALM --target seed"
 fi

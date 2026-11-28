@@ -39,13 +39,23 @@ argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEAS
 stub scripts/identity.sh 'echo "CALL identity.sh $* takeover=${IDENTITY_TAKEOVER_ENVCONFIG:-0}"'
 
 # The policy override reads STUB_OVERRIDE; with STUB_OVERRIDE_FLIP set, a patch of
-# argocd-cmd-params-cm makes every later read "true" (the flag took).
+# argocd-cmd-params-cm makes every later read "true" (the flag took). The running
+# controller's env (kubectl exec ... printenv) reads STUB_RUNNING, default the
+# ConfigMap's value before any patch; a rollout restart makes it "true" from then on.
+# Velero on gke: STUB_SCHEDULES lists "name<TAB>paused" rows, STUB_BACKUPS
+# "name<TAB>phase" rows (default: one paused schedule, nothing in progress).
 cat > "$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 echo "KUBECTL $*" >> "$STUB_KUBE_LOG"
+cm_value() { if [[ -e "$STUB_KUBE_LOG.override" ]]; then printf true; else printf '%s' "${STUB_OVERRIDE:-true}"; fi; }
 case "$*" in
   "patch configmap -n argo argocd-cmd-params-cm"*) [[ -n "${STUB_OVERRIDE_FLIP:-}" ]] && : > "$STUB_KUBE_LOG.override" ;;
-  *argocd-cmd-params-cm*) if [[ -e "$STUB_KUBE_LOG.override" ]]; then printf true; else printf '%s' "${STUB_OVERRIDE:-true}"; fi ;;
+  "rollout restart deployment -n argo argocd-applicationset-controller"*) : > "$STUB_KUBE_LOG.restarted" ;;
+  "exec -n argo deployment/argocd-applicationset-controller -- printenv ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_POLICY_OVERRIDE"*)
+    if [[ -e "$STUB_KUBE_LOG.restarted" ]]; then printf true; elif [[ -n "${STUB_RUNNING+x}" ]]; then printf '%s' "$STUB_RUNNING"; else printf '%s' "${STUB_OVERRIDE:-true}"; fi ;;
+  *argocd-cmd-params-cm*) cm_value ;;
+  "get schedule -n velero"*) printf '%b' "${STUB_SCHEDULES-daily-full\ttrue\n}" ;;
+  "get backup -n velero"*) printf '%b' "${STUB_BACKUPS-daily-full-1\tCompleted\n}" ;;
 esac
 exit 0
 STUB
@@ -71,7 +81,7 @@ STUB
 chmod +x "$work/bin/gcloud"
 export PATH="$work/bin:$PATH"
 
-run() { : > "$work/kube.log"; rm -f "$work/kube.log.override"; export STUB_KUBE_LOG="$work/kube.log"; REALM_DIR="$work/realm" MIGRATE_SKIP_HYDRATE=1 bash "$work/nordri/scripts/migrate.sh" "$@" > "$work/out" 2>&1; }
+run() { : > "$work/kube.log"; rm -f "$work/kube.log.override" "$work/kube.log.restarted"; export STUB_KUBE_LOG="$work/kube.log"; REALM_DIR="$work/realm" MIGRATE_SKIP_HYDRATE=1 bash "$work/nordri/scripts/migrate.sh" "$@" > "$work/out" 2>&1; }
 # line number of the first / last line matching a fixed string
 first() { grep -n -F -m1 -- "$1" "$work/out" | cut -d: -f1; }
 last() { grep -n -F -- "$1" "$work/out" | tail -n 1 | cut -d: -f1; }
@@ -123,15 +133,23 @@ check "the second identity apply asks for the take-over" "[[ \$(last 'CALL ident
 # Policy override off: migrate sets it, restarts the applicationset controller and
 # re-reads; a cluster where the flag does not take (the argocd Application
 # reverted it) is refused before anything else runs.
-check "an on policy override is not patched" "STUB_OVERRIDE=true run realm-x homelab-prod; ! grep -q 'patch configmap -n argo argocd-cmd-params-cm' \"\$work/kube.log\""
+STUB_OVERRIDE=true run realm-x homelab-prod
+check "an on policy override is not patched" "! grep -q 'patch configmap -n argo argocd-cmd-params-cm' \"\$work/kube.log\""
+check "a controller already running with the flag is not restarted" "! grep -q 'rollout restart' \"\$work/kube.log\" && grep -q 'runs with it' \"\$work/out\""
 STUB_OVERRIDE=false STUB_OVERRIDE_FLIP=1 run realm-x homelab-prod; rc=$?
 check "an off policy override is set and the controller restarted" "[[ $rc -eq 0 ]] && grep -q 'KUBECTL patch configmap -n argo argocd-cmd-params-cm --type merge' \"\$work/kube.log\" && grep -q 'KUBECTL rollout restart deployment -n argo argocd-applicationset-controller' \"\$work/kube.log\""
 check "the restart is waited for before the re-read" "[[ \$(grep -n -m1 'rollout status deployment -n argo argocd-applicationset-controller' \"\$work/kube.log\" | cut -d: -f1) -lt \$(grep -n 'get configmap -n argo argocd-cmd-params-cm' \"\$work/kube.log\" | tail -n 1 | cut -d: -f1) ]]"
+check "the running controller is checked after the restart" "[[ \$(grep -n -m1 'rollout status deployment' \"\$work/kube.log\" | cut -d: -f1) -lt \$(grep -n 'exec -n argo deployment/argocd-applicationset-controller' \"\$work/kube.log\" | tail -n 1 | cut -d: -f1) ]]"
 check "the patch precedes every other step" "[[ \$(first 'setting the flag') -lt \$(first 'CALL identity.sh') ]]"
 STUB_OVERRIDE=false run realm-x homelab-prod; rc=$?
 check "a policy override that does not take is refused" "[[ $rc -eq 1 ]]"
 check "the refusal names argocd-cmd-params-cm" "grep -q 'argocd-cmd-params-cm' \"\$work/out\""
 check "nothing else runs after the refusal" "! grep -q 'CALL identity.sh' \"\$work/out\""
+# An earlier run patched the ConfigMap but its restart did not finish: the
+# ConfigMap says true while the controller still runs without the flag.
+STUB_OVERRIDE=true STUB_RUNNING='' run realm-x homelab-prod; rc=$?
+check "a true ConfigMap over a controller without the flag restarts the controller" "[[ $rc -eq 0 ]] && ! grep -q 'patch configmap' \"\$work/kube.log\" && grep -q 'rollout restart deployment -n argo argocd-applicationset-controller' \"\$work/kube.log\" && grep -q 'does not have it yet' \"\$work/out\""
+check "that restart also precedes every other step" "[[ \$(first 'does not have it yet') -lt \$(first 'CALL identity.sh') ]]"
 
 # Refusal: the live identity names another cluster
 STUB_OVERRIDE=true STUB_LIVE_CLUSTER=homelab-test run realm-x homelab-prod; rc=$?
@@ -170,6 +188,15 @@ check "gke with both copies in place migrates" "[[ $rc -eq 0 ]]"
 STUB_ENV=gke STUB_GCS_FAIL=1 run realm-x gke-prod; rc=$?
 check "a failing gcloud is refused, never read as an empty bucket" "[[ $rc -eq 1 ]] && grep -q 'gcloud storage ls' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
 check "homelab never calls gcloud" "STUB_ENV=homelab run realm-x homelab-prod; ! grep -q GCLOUD \"\$work/kube.log\""
+check "homelab never reads velero schedules" "! grep -q 'get schedule -n velero' \"\$work/kube.log\""
+# A backup completing at the root between the inventory and step 6 would have no
+# copy: schedules must be paused and nothing in progress, checked before gcloud.
+STUB_ENV=gke STUB_SCHEDULES=$'daily-full\ttrue\nhourly\tfalse\n' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
+check "gke with an unpaused velero schedule is refused" "[[ $rc -eq 1 ]] && grep -q 'schedules still run: hourly' \"\$work/out\" && grep -q 'docs/velero-gke.md' \"\$work/out\" && ! grep -q GCLOUD \"\$work/kube.log\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
+STUB_ENV=gke STUB_BACKUPS=$'daily-full-1\tCompleted\ndaily-full-2\tInProgress\n' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
+check "gke with a velero backup in progress is refused" "[[ $rc -eq 1 ]] && grep -q 'in progress: daily-full-2' \"\$work/out\" && ! grep -q GCLOUD \"\$work/kube.log\""
+STUB_ENV=gke STUB_SCHEDULES='' STUB_BACKUPS='' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
+check "gke with no schedules and no backups at all migrates" "[[ $rc -eq 0 ]] && grep -q 'every schedule paused, no backup in progress' \"\$work/out\""
 
 # Important 5: a realm whose org the manifests do not read is refused before step 1
 STUB_FOREIGN_ORG=1 run realm-x homelab-prod; rc=$?

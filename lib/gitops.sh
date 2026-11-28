@@ -76,9 +76,12 @@ gitops_git_service_target() {
 # reseed would wipe the repositories its Applications still read. Both refuse
 # and point at scripts/migrate.sh. A fresh cluster (no ArgoCD) or one already
 # at the stable address passes; anything this cannot read is refused rather
-# than guessed.
+# than guessed. The root is checked first and by name; then every Application,
+# since a migration stopped after step 6 has the root at the stable address
+# while its children still read the seed directly (the old code's address,
+# GIT_SEED_SERVICE, which nothing the new Git declares ever names).
 refuse_old_code_cluster() { # $1 realm $2 cluster
-    local realm="$1" cluster="$2" err row name repo
+    local realm="$1" cluster="$2" err row name repo rows old
     if ! err="$(kubectl get crd applications.argoproj.io 2>&1 >/dev/null)"; then
         [[ "$err" == *NotFound* ]] && return 0
         echo "❌ Could not check whether ArgoCD is already installed: $err" >&2; return 1
@@ -88,10 +91,20 @@ refuse_old_code_cluster() { # $1 realm $2 cluster
     fi
     row="${row//$'\r'/}"; name="${row%%|*}"; repo="${row#*|}"
     [[ -z "$name" ]] && return 0
-    [[ "$repo" == "$GIT_STABLE_BASE/"* ]] && return 0
-    echo "❌ This cluster's root Application argo/nordri-root reads '${repo:-<no single source>}', not the stable address $GIT_STABLE_BASE/." >&2
-    echo "   It was bootstrapped by the old code. Re-running bootstrap.sh here would switch it to the new Git with no finalizer step" >&2
-    echo "   (the prune would delete what the old Applications deployed), and a reseed would wipe the repositories they still read. Migrate it instead:" >&2
+    if [[ "$repo" != "$GIT_STABLE_BASE/"* ]]; then
+        echo "❌ This cluster's root Application argo/nordri-root reads '${repo:-<no single source>}', not the stable address $GIT_STABLE_BASE/." >&2
+        echo "   It was bootstrapped by the old code. Re-running bootstrap.sh here would switch it to the new Git with no finalizer step" >&2
+        echo "   (the prune would delete what the old Applications deployed), and a reseed would wipe the repositories they still read. Migrate it instead:" >&2
+        echo "     scripts/migrate.sh $realm $cluster" >&2
+        return 1
+    fi
+    if ! rows="$(kubectl get application -n argo -o 'jsonpath={range .items[*]}{.metadata.name}{"|"}{.spec.source.repoURL}{" "}{.spec.sources[*].repoURL}{"\n"}{end}')"; then
+        echo "❌ Could not list the Applications in argo to check which Git they read." >&2; return 1
+    fi
+    old="$(printf '%s\n' "${rows//$'\r'/}" | awk -F'|' -v seed="//$GIT_SEED_SERVICE" 'index($2, seed) { print $1 }')"
+    [[ -z "$old" ]] && return 0
+    echo "❌ Applications in argo still read the seed at its own address ($GIT_SEED_SERVICE), the old code's: ${old//$'\n'/ }" >&2
+    echo "   The root is already at the stable address, so a migration was interrupted before its children followed; a reseed would wipe what they read. Finish it:" >&2
     echo "     scripts/migrate.sh $realm $cluster" >&2
     return 1
 }

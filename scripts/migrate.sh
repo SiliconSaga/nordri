@@ -81,6 +81,23 @@ if [[ "$TARGET" == "gke" ]]; then
     GCP_PROJECT_ID="$(printf '%s\n' "$IDENTITY" | sed -n 's/^gcpProject=//p')"
     VELERO_BUCKET="gs://${GCP_PROJECT_ID}-velero"
     command -v gcloud >/dev/null 2>&1 || { echo "❌ gcloud is needed on gke to check that Velero's root backups were copied under $VELERO_BUCKET/$CLUSTER/ (docs/velero-gke.md)." >&2; exit 1; }
+    # The copy is checked once, here, and velero switches to the prefix at step
+    # 6: a backup that completes at the root in between has no copy and no
+    # restore can see it. The schedules must be paused and no backup running
+    # until the switch is through (the pause and its release are the
+    # operator's, docs/velero-gke.md); this only refuses to start otherwise.
+    UNPAUSED="$(kubectl get schedule -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.paused}{"\n"}{end}' 2>/dev/null | tr -d '\r' | awk -F'\t' '$2 != "true" { print $1 }')"
+    if [[ -n "$UNPAUSED" ]]; then
+        echo "❌ velero schedules still run: ${UNPAUSED//$'\n'/ }. A backup completing at the bucket root between this check and step 6 would have no copy under $VELERO_BUCKET/$CLUSTER/." >&2
+        echo "   Pause them first (docs/velero-gke.md, 'Before GKE migrates'), then re-run; unpause after the switch." >&2
+        exit 1
+    fi
+    RUNNING="$(kubectl get backup -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>/dev/null | tr -d '\r' | awk -F'\t' '$2 == "InProgress" || $2 == "New" { print $1 }')"
+    if [[ -n "$RUNNING" ]]; then
+        echo "❌ velero backups still in progress: ${RUNNING//$'\n'/ }. Wait for them to finish, then re-run." >&2
+        exit 1
+    fi
+    echo "   velero: every schedule paused, no backup in progress"
     for top in backups restores; do
         ROOT_OBJECTS="$(gcs_objects "$VELERO_BUCKET/$top/")" || exit 1
         if [[ -z "$ROOT_OBJECTS" ]]; then echo "   velero: nothing at $VELERO_BUCKET/$top/ to copy"; continue; fi
@@ -109,20 +126,29 @@ echo "1/8 ApplicationSet policy override"
 # manager added should sit outside its diff and survive self-heal; whether it
 # does is a Task 12 premise check on Nano76, and a revert fails the re-read.
 # From step 6 the new Git declares the same value and co-owns the key.
+# The ConfigMap saying true is not the controller running with it: a kubectl
+# patch changes no pod annotation, so only the restart delivers it, and a run
+# interrupted between the patch and the restart leaves the ConfigMap true over
+# a controller still on the default. The running pod's env is what is checked.
 read_override() { kubectl get configmap -n argo argocd-cmd-params-cm -o 'jsonpath={.data.applicationsetcontroller\.enable\.policy\.override}' 2>/dev/null | tr -d '\r'; }
-override="$(read_override)"
-if [[ "$override" == "true" ]]; then
+running_override() { kubectl exec -n argo deployment/argocd-applicationset-controller -- printenv ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_POLICY_OVERRIDE 2>/dev/null | tr -d '\r'; }
+if [[ "$(read_override)" == "true" ]]; then
     echo "   argocd-cmd-params-cm already allows it"
 else
-    echo "   argocd-cmd-params-cm does not allow it yet: setting the flag and restarting the applicationset controller"
+    echo "   argocd-cmd-params-cm does not allow it yet: setting the flag"
     kubectl patch configmap -n argo argocd-cmd-params-cm --type merge -p '{"data":{"applicationsetcontroller.enable.policy.override":"true"}}' >/dev/null \
         || { echo "❌ could not set applicationsetcontroller.enable.policy.override on argo/argocd-cmd-params-cm." >&2; exit 1; }
+fi
+if [[ "$(running_override)" == "true" ]]; then
+    echo "   the applicationset controller runs with it"
+else
+    echo "   the running applicationset controller does not have it yet: restarting it to read the flag"
     kubectl rollout restart deployment -n argo argocd-applicationset-controller >/dev/null \
         || { echo "❌ could not restart deployment argo/argocd-applicationset-controller." >&2; exit 1; }
     kubectl rollout status deployment -n argo argocd-applicationset-controller --timeout=180s >/dev/null \
         || { echo "❌ deployment argo/argocd-applicationset-controller did not come back within 180s." >&2; exit 1; }
-    override="$(read_override)"
-    [[ "$override" == "true" ]] || { echo "❌ ArgoCD still does not allow ApplicationSet policy overrides (argocd-cmd-params-cm) after setting it: the argocd Application has likely reverted the key. Record that; nothing else has run." >&2; exit 1; }
+    [[ "$(read_override)" == "true" ]] || { echo "❌ ArgoCD still does not allow ApplicationSet policy overrides (argocd-cmd-params-cm) after setting it: the argocd Application has likely reverted the key. Record that; nothing else has run." >&2; exit 1; }
+    [[ "$(running_override)" == "true" ]] || { echo "❌ the restarted applicationset controller still runs without ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_POLICY_OVERRIDE=true. Its Deployment may not read argocd-cmd-params-cm for that key; nothing else has run." >&2; exit 1; }
 fi
 
 echo "2/8 identity (ConfigMap, cluster Secret; a tracked EnvironmentConfig is marked Prune=false, values untouched)"

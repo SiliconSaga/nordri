@@ -119,6 +119,12 @@ seed_access_open() {
                 fi
                 sleep 1
             done
+            # The forward names the right Service, but another process can take
+            # the port in the gap before it binds; whatever answers is checked
+            # the same way as a listener that was already there.
+            local family
+            family="$(seed_access_require_family)" || return 1
+            echo "   Port-forward serves a $family, as this run targets."
         fi
     else
         echo "   Using GITEA_HOST=$GITEA_HOST (skipping port-forward)."

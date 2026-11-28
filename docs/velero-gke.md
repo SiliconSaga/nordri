@@ -178,7 +178,14 @@ it sees none of them and a restore has nothing to restore from. Copy, do not
 move (for example `gcloud storage cp -r gs://<project>-velero/backups gs://<project>-velero/gke-prod/`,
 and the same for `restores/` and any other top-level Velero prefix), and check
 `velero backup get` lists them after the switch before anything at the root is
-removed.
+removed. Pause every Schedule before the copy and keep it paused until the
+switch is through, so no backup lands at the root between the copy and the
+prefix taking effect (it would have no copy, and no restore could see it):
+`kubectl patch schedule -n velero daily-full --type merge -p '{"spec":{"paused":true}}'`,
+wait until `velero backup get` shows nothing `InProgress`, copy, migrate, then
+unpause once `velero backup get` lists the copied backups. `scripts/migrate.sh`
+refuses to start on gke while a Schedule is unpaused or a backup is in
+progress, and refuses while any root object lacks its copy under the prefix.
 
 ## Rehydrating an existing cluster
 
