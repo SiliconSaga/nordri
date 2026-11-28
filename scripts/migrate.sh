@@ -86,13 +86,21 @@ if [[ "$TARGET" == "gke" ]]; then
     # restore can see it. The schedules must be paused and no backup running
     # until the switch is through (the pause and its release are the
     # operator's, docs/velero-gke.md); this only refuses to start otherwise.
-    UNPAUSED="$(kubectl get schedule -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.paused}{"\n"}{end}' 2>/dev/null | tr -d '\r' | awk -F'\t' '$2 != "true" { print $1 }')"
+    # A read that fails is refused, never taken as "nothing there" (the same
+    # rule as gcs_objects): an empty list is only trusted from a successful get.
+    SCHEDULES="$(kubectl get schedule -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.paused}{"\n"}{end}' 2>&1)" \
+        || { echo "❌ could not read the velero Schedules: ${SCHEDULES//$'\r'/}" >&2; exit 1; }
+    UNPAUSED="$(printf '%s\n' "${SCHEDULES//$'\r'/}" | awk -F'\t' 'NF && $2 != "true" { print $1 }')"
     if [[ -n "$UNPAUSED" ]]; then
         echo "❌ velero schedules still run: ${UNPAUSED//$'\n'/ }. A backup completing at the bucket root between this check and step 6 would have no copy under $VELERO_BUCKET/$CLUSTER/." >&2
         echo "   Pause them first (docs/velero-gke.md, 'Before GKE migrates'), then re-run; unpause after the switch." >&2
         exit 1
     fi
-    RUNNING="$(kubectl get backup -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>/dev/null | tr -d '\r' | awk -F'\t' '$2 == "InProgress" || $2 == "New" { print $1 }')"
+    BACKUPS="$(kubectl get backup -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>&1)" \
+        || { echo "❌ could not read the velero Backups: ${BACKUPS//$'\r'/}" >&2; exit 1; }
+    # Anything not at rest counts, including a Backup with no phase yet: only
+    # the four terminal phases are ignored.
+    RUNNING="$(printf '%s\n' "${BACKUPS//$'\r'/}" | awk -F'\t' 'NF && $2 != "Completed" && $2 != "PartiallyFailed" && $2 != "Failed" && $2 != "FailedValidation" { print $1 }')"
     if [[ -n "$RUNNING" ]]; then
         echo "❌ velero backups still in progress: ${RUNNING//$'\n'/ }. Wait for them to finish, then re-run." >&2
         exit 1

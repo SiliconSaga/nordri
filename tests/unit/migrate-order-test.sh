@@ -54,7 +54,7 @@ case "$*" in
   "exec -n argo deployment/argocd-applicationset-controller -- printenv ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_POLICY_OVERRIDE"*)
     if [[ -e "$STUB_KUBE_LOG.restarted" ]]; then printf true; elif [[ -n "${STUB_RUNNING+x}" ]]; then printf '%s' "$STUB_RUNNING"; else printf '%s' "${STUB_OVERRIDE:-true}"; fi ;;
   *argocd-cmd-params-cm*) cm_value ;;
-  "get schedule -n velero"*) printf '%b' "${STUB_SCHEDULES-daily-full\ttrue\n}" ;;
+  "get schedule -n velero"*) [[ -n "${STUB_VELERO_FAIL:-}" ]] && { echo 'error: the server doesn'"'"'t have a resource type "schedule"' >&2; exit 1; }; printf '%b' "${STUB_SCHEDULES-daily-full\ttrue\n}" ;;
   "get backup -n velero"*) printf '%b' "${STUB_BACKUPS-daily-full-1\tCompleted\n}" ;;
 esac
 exit 0
@@ -197,6 +197,12 @@ STUB_ENV=gke STUB_BACKUPS=$'daily-full-1\tCompleted\ndaily-full-2\tInProgress\n'
 check "gke with a velero backup in progress is refused" "[[ $rc -eq 1 ]] && grep -q 'in progress: daily-full-2' \"\$work/out\" && ! grep -q GCLOUD \"\$work/kube.log\""
 STUB_ENV=gke STUB_SCHEDULES='' STUB_BACKUPS='' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
 check "gke with no schedules and no backups at all migrates" "[[ $rc -eq 0 ]] && grep -q 'every schedule paused, no backup in progress' \"\$work/out\""
+# Any phase short of terminal holds the switch, a Backup with no phase yet included.
+STUB_ENV=gke STUB_BACKUPS=$'b-1\tCompleted\nb-2\tFinalizing\nb-3\t\nb-4\tPartiallyFailed\nb-5\tFailedValidation\n' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
+check "gke with a non-terminal velero backup phase is refused, naming only those" "[[ $rc -eq 1 ]] && grep -q 'in progress: b-2 b-3\\.' \"\$work/out\""
+# A failed read is refused, never read as an empty list.
+STUB_ENV=gke STUB_VELERO_FAIL=1 STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
+check "an unreadable velero Schedule list is refused" "[[ $rc -eq 1 ]] && grep -q 'could not read the velero Schedules' \"\$work/out\" && ! grep -q GCLOUD \"\$work/kube.log\""
 
 # Important 5: a realm whose org the manifests do not read is refused before step 1
 STUB_FOREIGN_ORG=1 run realm-x homelab-prod; rc=$?

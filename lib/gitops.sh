@@ -90,21 +90,26 @@ refuse_old_code_cluster() { # $1 realm $2 cluster
         echo "❌ Could not read argo/nordri-root to check which Git it reads." >&2; return 1
     fi
     row="${row//$'\r'/}"; name="${row%%|*}"; repo="${row#*|}"
-    [[ -z "$name" ]] && return 0
-    if [[ "$repo" != "$GIT_STABLE_BASE/"* ]]; then
+    if [[ -n "$name" && "$repo" != "$GIT_STABLE_BASE/"* ]]; then
         echo "❌ This cluster's root Application argo/nordri-root reads '${repo:-<no single source>}', not the stable address $GIT_STABLE_BASE/." >&2
         echo "   It was bootstrapped by the old code. Re-running bootstrap.sh here would switch it to the new Git with no finalizer step" >&2
         echo "   (the prune would delete what the old Applications deployed), and a reseed would wipe the repositories they still read. Migrate it instead:" >&2
         echo "     scripts/migrate.sh $realm $cluster" >&2
         return 1
     fi
+    # With or without a root (a migration can have lost it too), every other
+    # Application is checked for the seed's own address.
     if ! rows="$(kubectl get application -n argo -o 'jsonpath={range .items[*]}{.metadata.name}{"|"}{.spec.source.repoURL}{" "}{.spec.sources[*].repoURL}{"\n"}{end}')"; then
         echo "❌ Could not list the Applications in argo to check which Git they read." >&2; return 1
     fi
     old="$(printf '%s\n' "${rows//$'\r'/}" | awk -F'|' -v seed="//$GIT_SEED_SERVICE" 'index($2, seed) { print $1 }')"
     [[ -z "$old" ]] && return 0
     echo "❌ Applications in argo still read the seed at its own address ($GIT_SEED_SERVICE), the old code's: ${old//$'\n'/ }" >&2
-    echo "   The root is already at the stable address, so a migration was interrupted before its children followed; a reseed would wipe what they read. Finish it:" >&2
+    if [[ -n "$name" ]]; then
+        echo "   The root is already at the stable address, so a migration was interrupted before its children followed; a reseed would wipe what they read. Finish it:" >&2
+    else
+        echo "   There is no argo/nordri-root to tell which Git this cluster follows, but these still read the old code's address; a reseed would wipe what they read. Migrate it:" >&2
+    fi
     echo "     scripts/migrate.sh $realm $cluster" >&2
     return 1
 }

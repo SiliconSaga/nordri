@@ -231,16 +231,21 @@ Vegvísir wildcard cert lands on the Gateway listener, set
 
 ### Credentials
 
-Both `bootstrap.sh` and `update-embedded-git.sh` read the Gitea admin
-password from the `gitea/gitea-admin-credentials` Secret. Pass
-`GITEA_PASS=<value>` to override the password (used for fresh
-installs against an existing cluster, post-rotation, etc.). The
-username is hardcoded to `nordri-admin` in both scripts — the seed's
-admin is created under that name (the repoURLs name the org, not the
-user). The Secret is written with a `username` field for introspection
-but neither script reads it back.
+The credentials follow the target. For the seed (`bootstrap.sh`, and
+`update-embedded-git.sh` whenever its target is the seed, by default or
+with `--target seed`) the admin password comes from the
+`gitea/gitea-admin-credentials` Secret and the username is fixed to
+`nordri-admin` in both scripts: the seed's admin is created under that
+name (the repoURLs name the org, not the user), and the Secret's
+`username` field is written for introspection only. For Forgejo
+(`update-embedded-git.sh` when the `gitops/git` Service points there, or
+with `--target forgejo`) both the username and the password are read from
+the `forgejo/forgejo-admin` Secret, which the Forgejo composition
+writes. Pass `GITEA_PASS=<value>` to override the password for either
+target (post-rotation, a Secret not yet written back, etc.); the
+username is never overridden.
 
-`bootstrap.sh` *writes* the Secret based on env-var-or-Secret-or-random
+`bootstrap.sh` *writes* the seed Secret based on env-var-or-Secret-or-random
 resolution. `update-embedded-git.sh` *reads* only — it fails fast if no
 value is available rather than fabricating one.
 

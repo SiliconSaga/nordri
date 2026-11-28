@@ -112,4 +112,9 @@ K_ROW="$root_ok" K_ALL=$'multi| http://gitea-http.gitea.svc.cluster.local:3000/n
 check "refuse_old_code_cluster: a multi-source Application reading the seed is refused" "[[ $rc -eq 1 ]]"
 K_ROW="$root_ok" K_ALL_FAIL=1 refuse >/dev/null 2>&1; rc=$?
 check "refuse_old_code_cluster: an unreadable Application list is refused" "[[ $rc -eq 1 ]]"
+# No nordri-root at all (a migration can have lost it): the children are still checked.
+out="$(K_ROW='' K_ALL=$'keycloak|http://gitea-http.gitea.svc.cluster.local:3000/nordri-admin/nidavellir.git ' refuse 2>&1)"; rc=$?
+check "refuse_old_code_cluster: children on the seed are refused even without a root" "[[ $rc -eq 1 && \"\$out\" == *'no argo/nordri-root'* && \"\$out\" == *'scripts/migrate.sh realm-x c1'* ]]"
+K_ROW='' K_ALL=$'traefik|https://traefik.github.io/charts ' refuse >/dev/null 2>&1; rc=$?
+check "refuse_old_code_cluster: no root and no seed reader passes" "[[ $rc -eq 0 ]]"
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }
