@@ -37,7 +37,8 @@ argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; [[ "${STUB_FAIL_
 argo_hold_prune() { echo "CALL argo_hold_prune $1"; [[ "${STUB_FAIL_HOLD:-}" != "$1" ]]; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
 argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; printf "%s" "${STUB_UNHEALTHY-}"; [[ -z "${STUB_UNHEALTHY_FAIL:-}" ]]; }
-argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; printf "%s" "${STUB_OUTOFSYNC-}"; }'
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; printf "%s" "${STUB_OUTOFSYNC-}"; }
+argo_wait_envconfig_released() { echo "CALL argo_wait_envconfig_released $1 $2"; [[ -z "${STUB_FAIL_RELEASED:-}" ]]; }'
 stub scripts/identity.sh 'echo "CALL identity.sh $* takeover=${IDENTITY_TAKEOVER_ENVCONFIG:-0}"'
 
 # The policy override reads STUB_OVERRIDE; with STUB_OVERRIDE_FLIP set, a patch of
@@ -94,7 +95,7 @@ check "the policy override is read from argocd-cmd-params-cm" "grep -q 'KUBECTL 
 check "the kube context is checked, never switched" "grep -q 'CALL require_kube_context gke' \"\$work/out\" && ! grep -q 'use-context' \"\$work/out\""
 
 i1=$(first "CALL identity.sh apply realm-x homelab-prod"); i2=$(last "CALL identity.sh apply realm-x homelab-prod")
-f2=$(first "CALL argo_remove_finalizer tailscale-operator"); f1=$(first "CALL argo_remove_finalizer vegvisir"); f3=$(first "CALL argo_remove_finalizer velero")
+f0=$(first "CALL argo_remove_finalizer layer4-fundamentals"); f2=$(first "CALL argo_remove_finalizer tailscale-operator"); f1=$(first "CALL argo_remove_finalizer vegvisir"); f3=$(first "CALL argo_remove_finalizer velero")
 o1=$(first "CALL gitops_ensure_org x"); o2=$(first "CALL gitops_ensure_org x-vendor"); svc=$(first "CALL gitops_ensure_git_service")
 seed=$(first "CALL seed_access_open"); hyd=$(first "hydrate skipped (MIGRATE_SKIP_HYDRATE)")
 roots=$(first "CALL gitops_apply_root_apps realm-x"); ref=$(first "CALL argo_hard_refresh_all")
@@ -107,7 +108,7 @@ check "each hard refresh is followed by argo_wait_refresh_consumed, then its wai
 check "the skipped hydrate is plainly labelled" "grep -q 'every other step still runs' \"\$work/out\""
 check "identity apply runs twice (ordered)" "[[ -n '$i1' && -n '$i2' && '$i1' != '$i2' ]]"
 check "identity apply comes before the finalizer patches" "[[ '$i1' -lt '$f1' ]]"
-check "the three finalizers go in order vegvisir, tailscale-operator, velero" "[[ -n '$f1' && '$f1' -lt '$f2' && '$f2' -lt '$f3' ]]"
+check "the four finalizers go in order layer4-fundamentals, vegvisir, tailscale-operator, velero" "[[ -n '$f0' && -n '$f1' && '$f0' -lt '$f1' && '$f1' -lt '$f2' && '$f2' -lt '$f3' ]]"
 check "the seed is opened after the finalizers" "[[ '$f3' -lt '$seed' ]]"
 check "both orgs and the git Service come after the seed is open" "[[ '$seed' -lt '$o1' && '$o1' -lt '$o2' && '$o2' -lt '$svc' ]]"
 check "the orgs and Service come before the hydrate" "[[ '$svc' -lt '$hyd' ]]"
@@ -122,7 +123,7 @@ check "the health pre-check runs before anything changes" "[[ \$(first 'CALL arg
 # Critical 1: the old parents' self-heal re-adds the finalizer before the Git
 # switch, so each of the three is also held with Prune=false in step 3, and the
 # finalizers are cleared again once the parents are on the new Git.
-for app in tailscale-operator vegvisir velero; do
+for app in layer4-fundamentals tailscale-operator vegvisir velero; do
     h=$(first "CALL argo_hold_prune $app"); fa=$(first "CALL argo_remove_finalizer $app"); fb=$(last "CALL argo_remove_finalizer $app")
     check "$app is held Prune=false in step 3, before the seed is opened" "[[ -n '$h' && '$h' -lt '$seed' ]]"
     check "$app is held Prune=false before the root apps switch Git" "[[ -n '$h' && '$h' -lt '$roots' ]]"
@@ -143,6 +144,9 @@ STUB_UNHEALTHY_FAIL=1 run realm-x homelab-prod; rc=$?
 check "an unreadable Application list is refused, never read as healthy" "[[ $rc -eq 1 ]] && ! grep -q '1/8' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
 STUB_OUTOFSYNC=$'keycloak\nlayer4-fundamentals' run realm-x homelab-prod; rc=$?
 check "OutOfSync Applications are warned about, not refused" "[[ $rc -eq 0 ]] && grep -q 'OutOfSync against the old Git now: keycloak layer4-fundamentals\\.' \"\$work/out\" && grep -q '1/8' \"\$work/out\""
+check "the EnvironmentConfig release is awaited after the operations wait and before the take-over" "[[ \$(first 'CALL argo_wait_envconfig_released cluster-identity 300') -gt \$(first 'CALL argo_wait_operations_done') && \$(first 'CALL argo_wait_envconfig_released') -lt \$(last 'CALL identity.sh apply') ]]"
+STUB_FAIL_RELEASED=1 run realm-x homelab-prod; rc=$?
+check "an EnvironmentConfig never released stops the run before the take-over" "[[ $rc -ne 0 ]] && [[ \$(grep -c 'CALL identity.sh apply' \"\$work/out\") -eq 1 ]] && ! grep -q 'CALL argo_wait_synced_healthy' \"\$work/out\""
 
 # Policy override off: migrate sets it, restarts the applicationset controller and
 # re-reads; a cluster where the flag does not take (the argocd Application
@@ -248,7 +252,8 @@ argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; if [[ "$1" == vegvisir ]]; then n=$(( ${n:-0} + 1 )); [[ $n -lt 2 ]]; fi; }
 argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }
-argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }'
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }
+argo_wait_envconfig_released() { echo "CALL argo_wait_envconfig_released $1 $2"; }'
 run realm-x homelab-prod; rc=$?
 check "a failed second finalizer pass exits non-zero" "[[ $rc -ne 0 ]]"
 check "the second pass was attempted" "[[ \$(grep -c 'CALL argo_remove_finalizer vegvisir' \"\$work/out\") -eq 2 ]]"
@@ -266,13 +271,15 @@ argo_hold_prune() { echo "CALL argo_hold_prune $1"; }
 argo_release_prune() { echo "CALL argo_release_prune $1"; [[ "${STUB_FAIL_RELEASE:-}" != "$1" ]]; }
 argo_remove_finalizer() { echo "CALL argo_remove_finalizer $1"; }
 argo_unhealthy_apps() { echo "CALL argo_unhealthy_apps" >&2; }
-argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }'
+argo_outofsync_apps() { echo "CALL argo_outofsync_apps" >&2; }
+argo_wait_envconfig_released() { echo "CALL argo_wait_envconfig_released $1 $2"; }'
 count() { grep -c -F -- "$1" "$work/out"; }
 
 # (a) homelab, no tailnet node: vegvisir adopted; tailscale-operator orphaned; velero untouched
 STUB_ENV=homelab STUB_TAILNET='' run realm-x homelab-prod; rc=$?
 check "homelab without a tailnet node migrates" "[[ $rc -eq 0 ]]"
-check "the decision is printed (adopted)" "grep -q 'adopted (held + finalizer cleared): vegvisir\$' \"\$work/out\""
+check "the decision is printed (adopted)" "grep -q 'adopted (held + finalizer cleared): layer4-fundamentals vegvisir\$' \"\$work/out\""
+check "layer4-fundamentals is held once and cleared twice, never released" "[[ \$(count 'CALL argo_hold_prune layer4-fundamentals') -eq 1 && \$(count 'CALL argo_remove_finalizer layer4-fundamentals') -eq 2 && \$(count 'CALL argo_release_prune layer4-fundamentals') -eq 0 ]]"
 check "the decision is printed (orphaned)" "grep -q 'orphaned (held, cleared, released after the switch):  tailscale-operator\$' \"\$work/out\""
 check "vegvisir is held" "[[ \$(count 'CALL argo_hold_prune vegvisir') -eq 1 ]]"
 check "vegvisir is cleared twice (step 3 and the second pass)" "[[ \$(count 'CALL argo_remove_finalizer vegvisir') -eq 2 ]]"
@@ -295,8 +302,8 @@ check "no take-over after a failed release" "[[ \$(grep -c 'CALL identity.sh app
 # (c) homelab WITH a tailnet node: tailscale-operator adopted, nothing orphaned
 STUB_ENV=homelab STUB_TAILNET=homelab-prod run realm-x homelab-prod; rc=$?
 check "homelab with a tailnet node migrates" "[[ $rc -eq 0 ]]"
-check "the decision is printed for homelab with a tailnet node" "grep -q 'adopted (held + finalizer cleared): vegvisir tailscale-operator\$' \"\$work/out\" && grep -q 'orphaned (held, cleared, released after the switch):  none' \"\$work/out\""
-for app in vegvisir tailscale-operator; do
+check "the decision is printed for homelab with a tailnet node" "grep -q 'adopted (held + finalizer cleared): layer4-fundamentals vegvisir tailscale-operator\$' \"\$work/out\" && grep -q 'orphaned (held, cleared, released after the switch):  none' \"\$work/out\""
+for app in layer4-fundamentals vegvisir tailscale-operator; do
     check "homelab+tailnet: $app is held once, cleared twice, never released" "[[ \$(count 'CALL argo_hold_prune $app') -eq 1 && \$(count 'CALL argo_remove_finalizer $app') -eq 2 && \$(count 'CALL argo_release_prune $app') -eq 0 ]]"
 done
 check "homelab+tailnet: nothing is released at all" "! grep -q 'CALL argo_release_prune' \"\$work/out\""
@@ -305,8 +312,8 @@ check "homelab+tailnet: velero is untouched" "! grep -qE 'CALL argo_(hold_prune|
 # (b) gke with a tailnet node: all three adopted
 STUB_ENV=gke STUB_TAILNET=node-1 run realm-x gke-prod; rc=$?
 check "gke with a tailnet node migrates" "[[ $rc -eq 0 ]]"
-check "the decision is printed for gke" "grep -q 'adopted (held + finalizer cleared): vegvisir tailscale-operator velero\$' \"\$work/out\" && grep -q 'orphaned (held, cleared, released after the switch):  none' \"\$work/out\""
-for app in vegvisir tailscale-operator velero; do
+check "the decision is printed for gke" "grep -q 'adopted (held + finalizer cleared): layer4-fundamentals vegvisir tailscale-operator velero\$' \"\$work/out\" && grep -q 'orphaned (held, cleared, released after the switch):  none' \"\$work/out\""
+for app in layer4-fundamentals vegvisir tailscale-operator velero; do
     check "gke: $app is held once and cleared twice" "[[ \$(count 'CALL argo_hold_prune $app') -eq 1 && \$(count 'CALL argo_remove_finalizer $app') -eq 2 ]]"
 done
 

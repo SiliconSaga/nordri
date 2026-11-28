@@ -122,17 +122,18 @@ release STUB_ANNOTATE_ERR='Unable to connect to the server: dial tcp: i/o timeou
 check "release: any other error returns 1" "[[ $rc -eq 1 ]]"
 check "release: the error is printed" "grep -q 'i/o timeout' \"\$work/out\""
 
-# the refresh-consumed predicate: counts Applications still carrying the annotation (column 5)
+# the refresh-consumed predicate: names the Applications still carrying the annotation (column 5)
 pred_n() { ( . "$root/lib/argo.sh"; _pred_refresh_pending <<< "$1" ); }
-check "predicate counts rows with the refresh annotation" "[[ \"\$(pred_n \$'a\tSynced\tHealthy\t\thard\nb\tSynced\tHealthy\t\t\n')\" == 1 ]]"
-check "predicate is 0 when none carries it" "[[ \"\$(pred_n \$'a\tSynced\tHealthy\t\t\n')\" == 0 ]]"
+check "predicate names rows with the refresh annotation" "[[ \"\$(pred_n \$'a\tSynced\tHealthy\t\thard\nb\tSynced\tHealthy\t\t\n')\" == a ]]"
+check "predicate prints nothing when none carries it" "[[ -z \"\$(pred_n \$'a\tSynced\tHealthy\t\t\n')\" ]]"
 
 # the operations-done predicate: .operation set (column 6) counts even while
 # operationState.phase still shows the previous operation's result
 ops_n() { ( . "$root/lib/argo.sh"; _pred_ops_done <<< "$1" ); }
-check "ops: Running counts" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tRunning\t\t\n')\" == 1 ]]"
-check "ops: .operation set before the phase reads Running counts" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t{\"sync\":{}}\n')\" == 1 ]]"
-check "ops: done with no .operation is 0" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t\n')\" == 0 ]]"
+check "ops: Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tRunning\t\t\n')\" == a ]]"
+check "ops: .operation set before the phase reads Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t{\"sync\":{}}\n')\" == a ]]"
+check "ops: done with no .operation prints nothing" "[[ -z \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t\n')\" ]]"
+check "synced-healthy: the stragglers are named" "[[ \"\$( ( . \"\$root/lib/argo.sh\"; _pred_synced_healthy <<< \$'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\t\t\t\nc\tSynced\tDegraded\t\t\t\n' ) )\" == \$'b\nc' ]]"
 check "the rows query carries .operation" "grep -qF '{.operation}' \"\$root/lib/argo.sh\""
 
 # the health pre-check: names of the Applications not Healthy, and a list that
@@ -149,5 +150,18 @@ printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tSynced\tDegraded\t\t\t\n' > "$STUB_ST
 check "argo_unhealthy_apps lists the unhealthy names" "[[ $rc -eq 0 ]] && [[ \"\$(cat \"\$work/unh\")\" == b ]]"
 ( export STUB_GET_ERR='Unable to connect to the server'; . "$root/lib/argo.sh"; argo_unhealthy_apps ) > "$work/unh" 2>&1; rc=$?
 check "argo_unhealthy_apps fails loud when the list cannot be read" "[[ $rc -eq 1 ]] && grep -q 'could not list' \"\$work/unh\" && grep -q 'Unable to connect' \"\$work/unh\""
+
+# the EnvironmentConfig release: an Application listing the object without
+# requiresPruning still holds it; requiresPruning, or no status, does not
+printf '%s' '{"items":[{"metadata":{"name":"a"},"status":{"resources":[{"kind":"EnvironmentConfig","name":"cluster-identity"}]}},{"metadata":{"name":"b"},"status":{"resources":[{"kind":"EnvironmentConfig","name":"cluster-identity","requiresPruning":true}]}},{"metadata":{"name":"c"}}]}' > "$STUB_STATE"
+( . "$root/lib/argo.sh"; _argo_envconfig_holders cluster-identity ) > "$work/unh" 2>&1; rc=$?
+check "release: only the Application listing the object without requiresPruning holds it" "[[ $rc -eq 0 ]] && [[ \"\$(cat \"\$work/unh\")\" == a ]]"
+( . "$root/lib/argo.sh"; argo_wait_envconfig_released cluster-identity 0 ) > "$work/unh" 2>&1; rc=$?
+check "release: the wait times out naming the holder" "[[ $rc -eq 1 ]] && grep -q 'still some Application' \"\$work/unh\" && grep -q '(a)' \"\$work/unh\""
+printf '%s' '{"items":[{"metadata":{"name":"b"},"status":{"resources":[{"kind":"EnvironmentConfig","name":"cluster-identity","requiresPruning":true}]}}]}' > "$STUB_STATE"
+( . "$root/lib/argo.sh"; argo_wait_envconfig_released cluster-identity 0 ) > "$work/unh" 2>&1; rc=$?
+check "release: requiresPruning everywhere means released" "[[ $rc -eq 0 ]] && grep -q 'no Application lists' \"\$work/unh\""
+( export STUB_GET_ERR='Unable to connect to the server'; . "$root/lib/argo.sh"; argo_wait_envconfig_released cluster-identity 0 ) > "$work/unh" 2>&1; rc=$?
+check "release: an unreadable list is never read as released" "[[ $rc -eq 1 ]] && grep -q 'query failed' \"\$work/unh\""
 
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

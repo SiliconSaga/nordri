@@ -192,11 +192,15 @@ REALM_DIR="$REALM_DIR" bash "$SCRIPT_DIR/scripts/identity.sh" apply "$REALM" "$C
 
 echo "3/8 Applications that carry a finalizer: held and cleared where the new Git adopts or drops them"
 # Which Applications the new Git adopts as ApplicationSets depends on identity:
-# vegvisir always; tailscale-operator where there is a tailnet node; velero where
-# the environment is gke (elsewhere velero stays a plain Application the overlay
-# declares with its own finalizer, so it is left entirely alone).
+# layer4-fundamentals and vegvisir always; tailscale-operator where there is a
+# tailnet node; velero where the environment is gke (elsewhere velero stays a
+# plain Application the overlay declares with its own finalizer, so it is left
+# entirely alone). layer4-fundamentals joined the list after Idunn (2026-11-28):
+# unheld, nordri-root pruned the old Application and its ApplicationSet created
+# a new one, harmless only because it carried no finalizer; held, the
+# ApplicationSet adopts it in place like the others.
 TAILNET_NODE="$(printf '%s\n' "$IDENTITY" | sed -n 's/^tailnetNode=//p')"
-ADOPTED_APPS="vegvisir"
+ADOPTED_APPS="layer4-fundamentals vegvisir"
 [[ -n "$TAILNET_NODE" ]] && ADOPTED_APPS="$ADOPTED_APPS tailscale-operator"
 [[ "$TARGET" == "gke" ]] && ADOPTED_APPS="$ADOPTED_APPS velero"
 # Orphaned: an old-Git Application the new Git no longer declares at all for this
@@ -251,7 +255,13 @@ for app in $ORPHANED_APPS; do
     argo_release_prune "$app" || exit 1
 done
 
-echo "7/8 identity again: take over the EnvironmentConfig (refused unless ArgoCD has let it go)"
+echo "7/8 identity again: take over the EnvironmentConfig (once ArgoCD has let it go)"
+# The adopted layer4-fundamentals Application is rewritten onto the new Git by
+# its ApplicationSet and lists the EnvironmentConfig as requiresPruning only
+# after its next reconcile; identity.sh refuses the take-over while any
+# Application still lists the object as its own, so wait for the release here
+# instead of failing a whole run on the first read.
+argo_wait_envconfig_released "${IDENTITY_CONFIGMAP:-cluster-identity}" 300 || exit 1
 IDENTITY_TAKEOVER_ENVCONFIG=1 REALM_DIR="$REALM_DIR" bash "$SCRIPT_DIR/scripts/identity.sh" apply "$REALM" "$CLUSTER" || exit 1
 
 echo "8/8 wait for Synced and Healthy"
