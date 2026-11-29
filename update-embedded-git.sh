@@ -128,6 +128,12 @@ else
     TARGET_SERVER=seed
 fi
 echo "🎯 pushing to the $TARGET_SERVER on cluster $CLUSTER (git Service → ${git_target:-unset})"
+# What lib/hydrate.sh calls the server in its progress lines (Idunn, 2026-11-28:
+# a Forgejo push read "Hydrating … to Seed Gitea"), and whether ArgoCD reads
+# the server being written: the git Service says, and only then is the refresh
+# at the end worth requesting.
+if [[ "$TARGET_SERVER" == "forgejo" ]]; then HYDRATE_TARGET_LABEL="Forgejo"; else HYDRATE_TARGET_LABEL="Seed Gitea"; fi
+if [[ "$git_target" == "$GIT_FORGEJO_SERVICE" ]]; then ARGO_READS=forgejo; else ARGO_READS=seed; fi
 
 # Default to the historical localhost:3000 (kubectl port-forward path).
 # Override with GITEA_HOST to push directly via the server's ingress instead.
@@ -177,7 +183,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "💧 [Layer 2] Hydrating Configuration..."
+echo "💧 [Layer 2] Hydrating Configuration to $HYDRATE_TARGET_LABEL..."
 
 # Credentials, URL bases and the port-forward or probe (lib/seed-access.sh).
 seed_access_open || exit 1
@@ -215,12 +221,17 @@ fi
 hydrate_working_tree_repo "$REALM_DIR" "$GITOPS_ORG" "$REALM" "Update of $REALM"
 
 echo "✅ Configuration Updated."
-echo "🔄 Triggering ArgoCD refresh..."
 # A hard-refresh annotation needs no argocd CLI and no login. It goes to every
 # app because a refresh does NOT cascade from a parent app (`nordri-root`) to
 # its children, and a run may hydrate several seed repos — refreshing only the
-# root leaves a changed leaf on its cached revision until the next poll.
-if kubectl get applications.argoproj.io -n argo -o name >/dev/null 2>&1; then
+# root leaves a changed leaf on its cached revision until the next poll. It is
+# only requested when ArgoCD reads the server just written: a Forgejo push on a
+# cluster still reading the seed (durable before graduate.sh) changes nothing
+# ArgoCD sees, and a seed push on a graduated cluster fills the rollback target.
+if [[ "$ARGO_READS" != "$TARGET_SERVER" ]]; then
+    echo "ℹ️ ArgoCD reads the $ARGO_READS, not the $TARGET_SERVER just written: no refresh requested."
+elif kubectl get applications.argoproj.io -n argo -o name >/dev/null 2>&1; then
+    echo "🔄 Triggering ArgoCD refresh..."
     if kubectl annotate applications.argoproj.io -n argo --all \
         argocd.argoproj.io/refresh=hard --overwrite >/dev/null 2>&1; then
         echo "✅ Hard refresh requested on every ArgoCD app."

@@ -29,7 +29,7 @@ kubectl get secret -n gitea gitea-admin-credentials \
   -o jsonpath='{.data.password}' | base64 --decode
 ```
 
-The script requests a hard refresh on every ArgoCD app when it finishes, so a push normally applies without waiting out the poll. To refresh by hand, annotate the app that **owns the changed resource** — a refresh does not cascade from a parent app to its children, so hitting the root alone will not pick up a leaf's manifest change:
+The script requests a hard refresh on every ArgoCD app when it finishes, so a push normally applies without waiting out the poll. It skips the refresh when ArgoCD reads the other server (the git Service says which): a `--target forgejo` push on a cluster that still reads the seed, or a `--target seed` push on a graduated one, changes nothing ArgoCD sees. To refresh by hand, annotate the app that **owns the changed resource** — a refresh does not cascade from a parent app to its children, so hitting the root alone will not pick up a leaf's manifest change:
 
 ```bash
 kubectl annotate application nordri-root -n argo argocd.argoproj.io/refresh=hard --overwrite  # app-of-apps (platform/argocd)

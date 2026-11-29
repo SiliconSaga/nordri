@@ -86,9 +86,9 @@ hydrate_working_tree_repo() {
         echo "   Set the matching *_DIR env var or clone $gitea_repo as a sibling of nordri."
         return 0
     fi
-    echo "💧 Hydrating '$gitea_repo' to Seed Gitea..."
+    echo "💧 Hydrating '$gitea_repo' to ${HYDRATE_TARGET_LABEL:-Seed Gitea}..."
     gitea_ensure_repo "$owner" "$gitea_repo" "${HYDRATE_AUTO_INIT:-false}" \
-        || { echo "❌ could not ensure repository $owner/$gitea_repo in the seed" >&2; return 1; }
+        || { echo "❌ could not ensure repository $owner/$gitea_repo on ${HYDRATE_TARGET_LABEL:-Seed Gitea}" >&2; return 1; }
     local tmp src_sha
     src_sha="$(git -C "$src_dir" rev-parse HEAD 2>/dev/null || echo unknown)"
     tmp="$(mktemp -d)" || return 1
@@ -98,7 +98,7 @@ hydrate_working_tree_repo() {
     hydrate_push_tree "$tmp" "$owner" "$gitea_repo" "$commit_msg" "$src_sha" \
         || { echo "❌ pushing $gitea_repo to $owner/$gitea_repo failed" >&2; rm -rf "$tmp"; return 1; }
     rm -rf "$tmp"
-    echo "✅ '$gitea_repo' hydrated to Seed Gitea."
+    echo "✅ '$gitea_repo' hydrated to ${HYDRATE_TARGET_LABEL:-Seed Gitea}."
 }
 
 # Vendor mirrors: mirror each local clone's REAL history + tags into the seed so

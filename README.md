@@ -162,7 +162,7 @@ To push changes to the cluster without re-running the full bootstrap (which can 
 ```bash
 ./update-embedded-git.sh realm-siliconsaga
 ```
-It hydrates the component working trees (and the whole realm checkout), pushes them to the seed Gitea, recreating any repository the seed lost, and hard-refreshes every ArgoCD Application. On GKE, push over the seed's public route and name the context, so a mismatched current context is refused:
+It hydrates the component working trees (and the whole realm checkout), pushes them to the seed Gitea, recreating any repository the seed lost, and hard-refreshes every ArgoCD Application (when ArgoCD reads the server written; `--target forgejo` pushes to the cluster's Forgejo instead). On GKE, push over the seed's public route and name the context, so a mismatched current context is refused:
 ```bash
 KUBE_CONTEXT=gke_<project>_<zone>_<cluster> GITEA_HOST=gitea.cmdbee.org GITEA_SCHEME=https \
   ./update-embedded-git.sh realm-siliconsaga
