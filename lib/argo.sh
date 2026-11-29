@@ -23,7 +23,9 @@ _argo_rows() {
 # what is left of the deadline, and by ARGO_REQUEST_TIMEOUT at most. A failed
 # query is reported as a failure, never as "nothing unsettled".
 argo_wait() {
-    local timeout="$1" label="$2" pred="$3" start elapsed remaining bounded rows names n detail
+    # names starts empty: when every read fails it is still expanded on the
+    # timeout line, and the callers run under set -u.
+    local timeout="$1" label="$2" pred="$3" start elapsed remaining bounded rows names="" n detail
     start=$(date +%s)
     while true; do
         elapsed=$(( $(date +%s) - start )); remaining=$(( timeout - elapsed ))

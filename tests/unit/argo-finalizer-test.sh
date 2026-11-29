@@ -140,6 +140,9 @@ printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\tRunning\t\t\nc\tS
 ( . "$root/lib/argo.sh"; argo_wait 0 "Synced and Healthy" _pred_synced_healthy ) > "$work/unh" 2>&1; rc=$?
 check "timeout: the stragglers are named on the timeout line" "[[ $rc -eq 1 ]] && grep -q 'Still not there: b c' \"\$work/unh\""
 check "timeout: each straggler gets one detail line, from a single list request" "grep -q '^   b: OutOfSync' \"\$work/unh\" && grep -q '^   c: Synced' \"\$work/unh\" && ! grep -q '^   a:' \"\$work/unh\" && [[ \$(grep -c 'KUBECTL get application' \"\$STUB_LOG\") -eq 2 ]]"
+# every read failing: the timeout line still prints (set -u callers), with no names
+( set -u; export STUB_GET_ERR='Unable to connect to the server'; . "$root/lib/argo.sh"; argo_wait 0 "Synced and Healthy" _pred_synced_healthy ) > "$work/unh" 2>&1; rc=$?
+check "timeout: when every read failed the wait still ends on its timeout line under set -u" "[[ $rc -eq 1 ]] && grep -q 'query failed' \"\$work/unh\" && grep -q 'Still not there: \$' \"\$work/unh\" && ! grep -q 'unbound variable' \"\$work/unh\""
 check "the rows query carries .operation" "grep -qF '{.operation}' \"\$root/lib/argo.sh\""
 
 # the health pre-check: names of the Applications not Healthy, and a list that
