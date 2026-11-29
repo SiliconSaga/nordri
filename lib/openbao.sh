@@ -152,6 +152,21 @@ openbao_kv_create_only() {
     fi
 }
 
+# A scratch file's path as kubectl can open it. Git Bash rewrites a /tmp/...
+# argument into a Windows path for kubectl.exe, unless MSYS_NO_PATHCONV is set
+# (bootstrap's Layer 5 sets it for the in-pod /garage paths; a profile may set
+# it for docker). Then the path reaches kubectl.exe as-is and fails with "The
+# system cannot find the path specified" (Nano76, 2026-11-28), so it is
+# converted here. Elsewhere, and where cygpath is absent, the path is printed
+# unchanged.
+kubectl_host_path() {
+    if [[ -n "${MSYS_NO_PATHCONV:-}" ]] && command -v cygpath >/dev/null 2>&1; then
+        cygpath -m "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 # A private scratch directory: 0700, under the caller's TMPDIR, removed by the
 # caller. Prints the path. Files written into it must be created under
 # `umask 077` themselves — the umask here applies to the mkdir only.
@@ -238,8 +253,8 @@ openbao_ensure_initialized() {
         return 1
     fi
     if ! kubectl create secret generic "$OPENBAO_INIT_SECRET" -n "$OPENBAO_NS" \
-            --from-file=init.json="$scratch/init.json" \
-            --from-file=root_token="$scratch/root_token" >/dev/null; then
+            --from-file=init.json="$(kubectl_host_path "$scratch/init.json")" \
+            --from-file=root_token="$(kubectl_host_path "$scratch/root_token")" >/dev/null; then
         echo "❌ openbao_ensure_initialized: creating Secret $OPENBAO_NS/$OPENBAO_INIT_SECRET failed. $keep $scratch/init.json — park it by hand, then re-run." >&2
         return 1
     fi

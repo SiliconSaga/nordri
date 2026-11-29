@@ -73,6 +73,13 @@ check "update --target forgejo leaves the vendor mirrors to Forgejo (its pull mi
 # The progress lines name the server written, and the hard refresh is requested
 # only when ArgoCD reads that server (the git Service says which).
 check "update names the server it writes in the hydrate lines" "grep -q 'HYDRATE_TARGET_LABEL=\"Forgejo\"' \"$root/update-embedded-git.sh\" && grep -q 'to \${HYDRATE_TARGET_LABEL:-Seed Gitea}' \"$root/lib/hydrate.sh\""
+# Layer 5 exports MSYS_NO_PATHCONV for the in-pod /garage paths; every scratch
+# file handed to kubectl there goes through kubectl_host_path, and the export
+# is undone before Layer 5b (Nano76, 2026-11-28: the OpenBao Garage Secret
+# failed with "cannot find the path" on /tmp/openbao-garage-*/id).
+check "bootstrap hands Layer 5's Garage key files to kubectl through kubectl_host_path" "[[ \$(grep -c 'from-file=AWS_[A-Z_]*=\"\$(kubectl_host_path ' \"$root/bootstrap.sh\") -eq 2 ]]"
+check "bootstrap unsets MSYS_NO_PATHCONV before Layer 5b" "grep -n 'unset MSYS_NO_PATHCONV\|Step 5b' \"$root/bootstrap.sh\" | head -1 | grep -q 'unset MSYS_NO_PATHCONV'"
+check "lib/openbao.sh hands the init Secret's files to kubectl through kubectl_host_path" "[[ \$(grep -c 'from-file=[a-z_.]*=\"\$(kubectl_host_path ' \"$root/lib/openbao.sh\") -eq 2 ]]"
 check "update requests the refresh only when ArgoCD reads the server written" "grep -qF '\"\$ARGO_READS\" != \"\$TARGET_SERVER\"' \"$root/update-embedded-git.sh\" && grep -q 'no refresh requested' \"$root/update-embedded-git.sh\""
 # Behaviour of refuse_old_code_cluster, extracted and run against a kubectl stub.
 # K_CRD_ERR: error text for the CRD get (empty = installed); K_APP_FAIL=1: the

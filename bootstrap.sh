@@ -819,9 +819,11 @@ aws_secret_access_key=$KEY_SECRET" \
                 else
                     kubectl create namespace openbao --dry-run=client -o yaml | kubectl apply -f -
                     printf '%s' "$OB_KEY_ID" > "$OB_SCRATCH/id"
+                    # MSYS_NO_PATHCONV is set here, so the files are handed
+                    # over as kubectl.exe can open them (lib/openbao.sh).
                     kubectl create secret generic openbao-backup-s3 -n openbao \
-                      --from-file=AWS_ACCESS_KEY_ID="$OB_SCRATCH/id" \
-                      --from-file=AWS_SECRET_ACCESS_KEY="$OB_SCRATCH/secret"
+                      --from-file=AWS_ACCESS_KEY_ID="$(kubectl_host_path "$OB_SCRATCH/id")" \
+                      --from-file=AWS_SECRET_ACCESS_KEY="$(kubectl_host_path "$OB_SCRATCH/secret")"
                     echo "✅ OpenBao snapshot credentials secret created."
                 fi
                 if ! rm -rf "$OB_SCRATCH" || [[ -e "$OB_SCRATCH" ]]; then
@@ -838,6 +840,9 @@ aws_secret_access_key=$KEY_SECRET" \
 else
     echo "ℹ️  Skipping Garage init (not homelab target)."
 fi
+# Layer 5's export must not outlive it: with it set, every /tmp/... file a
+# later layer hands kubectl.exe arrives unconverted (Layer 5b's init Secret).
+unset MSYS_NO_PATHCONV
 
 # --- Step 5b: OpenBao init, configure, seed (Layer 5b) ---
 # Everything between "OpenBao pod Running" and "the stack can read secrets"
