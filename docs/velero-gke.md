@@ -181,7 +181,9 @@ and the same for `restores/` and any other top-level Velero prefix), and check
 removed. Pause every Schedule before the copy and keep it paused until the
 switch is through, so no backup lands at the root between the copy and the
 prefix taking effect (it would have no copy, and no restore could see it):
-`kubectl patch schedule -n velero daily-full --type merge -p '{"spec":{"paused":true}}'`,
+`kubectl patch schedules.velero.io -n velero velero-daily-full --type merge -p '{"spec":{"paused":true}}'`
+(always the `velero.io` group on GKE: a bare `backups` or `backup` there is
+CloudNativePG's kind, owned by the legacy ArgoCD, and lists nothing in `velero`),
 wait until `velero backup get` shows nothing `InProgress`, copy, migrate, then
 unpause once `velero backup get` lists the copied backups. `scripts/migrate.sh`
 refuses to start on gke while a Schedule is unpaused or a backup is in

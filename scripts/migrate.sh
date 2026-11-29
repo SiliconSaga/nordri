@@ -90,7 +90,10 @@ if [[ "$TARGET" == "gke" ]]; then
     # operator's, docs/velero-gke.md); this only refuses to start otherwise.
     # A read that fails is refused, never taken as "nothing there" (the same
     # rule as gcs_objects): an empty list is only trusted from a successful get.
-    SCHEDULES="$(kubectl get schedule -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.paused}{"\n"}{end}' 2>&1)" \
+    # Always the full group: on GKE a bare "backup" resolves to CloudNativePG's
+    # kind (the legacy ArgoCD's cnpg), which has nothing in velero and would
+    # read as "no backup running" (found on the 2026-11-29 run).
+    SCHEDULES="$(kubectl get schedules.velero.io -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.spec.paused}{"\n"}{end}' 2>&1)" \
         || { echo "❌ could not read the velero Schedules: ${SCHEDULES//$'\r'/}" >&2; exit 1; }
     UNPAUSED="$(printf '%s\n' "${SCHEDULES//$'\r'/}" | awk -F'\t' 'NF && $2 != "true" { print $1 }')"
     if [[ -n "$UNPAUSED" ]]; then
@@ -98,7 +101,7 @@ if [[ "$TARGET" == "gke" ]]; then
         echo "   Pause them first (docs/velero-gke.md, 'Before GKE migrates'), then re-run; unpause after the switch." >&2
         exit 1
     fi
-    BACKUPS="$(kubectl get backup -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>&1)" \
+    BACKUPS="$(kubectl get backups.velero.io -n velero -o 'jsonpath={range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}' 2>&1)" \
         || { echo "❌ could not read the velero Backups: ${BACKUPS//$'\r'/}" >&2; exit 1; }
     # Anything not at rest counts, including a Backup with no phase yet: only
     # the four terminal phases are ignored.

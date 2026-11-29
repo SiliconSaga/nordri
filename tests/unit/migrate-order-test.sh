@@ -57,8 +57,8 @@ case "$*" in
   "exec -n argo deployment/argocd-applicationset-controller -- printenv ARGOCD_APPLICATIONSET_CONTROLLER_ENABLE_POLICY_OVERRIDE"*)
     if [[ -e "$STUB_KUBE_LOG.restarted" ]]; then printf true; elif [[ -n "${STUB_RUNNING+x}" ]]; then printf '%s' "$STUB_RUNNING"; else printf '%s' "${STUB_OVERRIDE:-true}"; fi ;;
   *argocd-cmd-params-cm*) cm_value ;;
-  "get schedule -n velero"*) [[ -n "${STUB_VELERO_FAIL:-}" ]] && { echo 'error: the server doesn'"'"'t have a resource type "schedule"' >&2; exit 1; }; printf '%b' "${STUB_SCHEDULES-daily-full\ttrue\n}" ;;
-  "get backup -n velero"*) printf '%b' "${STUB_BACKUPS-daily-full-1\tCompleted\n}" ;;
+  "get schedules.velero.io -n velero"*) [[ -n "${STUB_VELERO_FAIL:-}" ]] && { echo 'error: the server doesn'"'"'t have a resource type "schedules.velero.io"' >&2; exit 1; }; printf '%b' "${STUB_SCHEDULES-daily-full\ttrue\n}" ;;
+  "get backups.velero.io -n velero"*) printf '%b' "${STUB_BACKUPS-daily-full-1\tCompleted\n}" ;;
 esac
 exit 0
 STUB
@@ -206,7 +206,8 @@ check "gke with both copies in place migrates" "[[ $rc -eq 0 ]]"
 STUB_ENV=gke STUB_GCS_FAIL=1 run realm-x gke-prod; rc=$?
 check "a failing gcloud is refused, never read as an empty bucket" "[[ $rc -eq 1 ]] && grep -q 'gcloud storage ls' \"\$work/out\" && ! grep -q 'CALL identity.sh' \"\$work/out\""
 check "homelab never calls gcloud" "STUB_ENV=homelab run realm-x homelab-prod; ! grep -q GCLOUD \"\$work/kube.log\""
-check "homelab never reads velero schedules" "! grep -q 'get schedule -n velero' \"\$work/kube.log\""
+check "homelab never reads velero schedules" "! grep -q 'get schedules.velero.io -n velero' \"\$work/kube.log\""
+check "the velero reads name their API group (a bare kind is cnpg's on GKE)" "! grep -Eq 'get (schedule|backup|schedules|backups) -n velero' \"\$root/scripts/migrate.sh\""
 # A backup completing at the root between the inventory and step 6 would have no
 # copy: schedules must be paused and nothing in progress, checked before gcloud.
 STUB_ENV=gke STUB_SCHEDULES=$'daily-full\ttrue\nhourly\tfalse\n' STUB_GCS_ROOT=backup-1/ STUB_GCS_PREFIX=backup-1/ run realm-x gke-prod; rc=$?
