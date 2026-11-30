@@ -20,7 +20,8 @@ stub lib/gitea.sh ':'
 stub lib/kube-context.sh 'require_kube_context() { echo "CALL require_kube_context $*"; }'
 stub lib/identity.sh 'identity_live_value() { case "$1" in cluster) printf "%s" "${STUB_LIVE_CLUSTER:-}" ;; role) printf "%s" "${STUB_LIVE_ROLE:-}" ;; environment) printf "%s" "${STUB_LIVE_ENV:-}" ;; esac; }
 identity_resolve() { printf "environment=%s\ncluster=%s\ntailnetNode=%s\ngcpProject=%s\n" "${STUB_ENV:-gke}" "$2" "${STUB_TAILNET-ts}" "${STUB_PROJECT:-example-project}"; }'
-stub lib/hydrate.sh 'hydrate_working_tree_repo() { echo "CALL hydrate_working_tree_repo $2 $3"; }
+stub lib/hydrate.sh 'hydrate_realm_repos() { echo "CALL hydrate_realm_repos $2 $3 $4"; }
+hydrate_working_tree_repo() { echo "CALL hydrate_working_tree_repo $2 $3"; }
 hydrate_vendor_mirrors() { echo "CALL hydrate_vendor_mirrors $1"; }'
 stub lib/gitops.sh 'gitops_canonical_org() { printf "%s" "${1#realm-}"; }
 gitops_vendor_org() { printf "%s-vendor" "${1#realm-}"; }
@@ -321,9 +322,14 @@ done
 # Important 4: hydration failures stop the migration. The REAL lib/hydrate.sh,
 # against a stubbed seed: migrate.sh runs without -e, so only explicit returns
 # can stop it.
+# The realm's claim names the repositories the real hydrate reads (lib/hydrate.sh,
+# hydrate_realm_repos); HYDRATE_CLONE_MISSING=0 in runh keeps an absent
+# checkout absent rather than cloned from GitHub.
+mkdir -p "$work/realm/cluster/forgejo"
+printf 'spec:\n  parameters:\n    repos:\n      - {name: nordri, github: SiliconSaga/nordri}\n      - {name: nidavellir, github: SiliconSaga/nidavellir}\n' > "$work/realm/cluster/forgejo/claim.yaml"
 cp "$root/lib/hydrate.sh" "$work/nordri/lib/hydrate.sh"
 mkdir -p "$work/nidavellir" "$work/mimir" "$work/heimdall" "$work/remote/x"
-runh() { : > "$work/kube.log"; export STUB_KUBE_LOG="$work/kube.log"; REALM_DIR="$work/realm" NIDAVELLIR_DIR="${H_NID:-$work/nidavellir}" MIMIR_DIR="$work/mimir" HEIMDALL_DIR="$work/heimdall" VENDOR_MIRRORS="" bash "$work/nordri/scripts/migrate.sh" realm-x homelab-prod > "$work/out" 2>&1; }
+runh() { : > "$work/kube.log"; export STUB_KUBE_LOG="$work/kube.log"; HYDRATE_CLONE_MISSING=0 REALM_DIR="$work/realm" NIDAVELLIR_DIR="${H_NID:-$work/nidavellir}" MIMIR_DIR="$work/mimir" HEIMDALL_DIR="$work/heimdall" VENDOR_MIRRORS="" bash "$work/nordri/scripts/migrate.sh" realm-x homelab-prod > "$work/out" 2>&1; }
 stub lib/gitea.sh "GITEA_GIT_BASE='$work/remote'
 gitea_ensure_repo() { echo \"CALL gitea_ensure_repo \$*\"; [[ -z \"\${STUB_FAIL_ENSURE:-}\" ]]; }"
 

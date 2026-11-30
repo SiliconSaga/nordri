@@ -51,9 +51,12 @@ set -e
 #
 #   REALM_DIR   The owning realm's checkout. Default: ../../realms/<realm>.
 #
-#   NIDAVELLIR_DIR / MIMIR_DIR / HEIMDALL_DIR
-#               Absolute path to each sibling component's checkout. Defaults
-#               to ../<name> relative to this script.
+#   <NAME>_DIR  Absolute path to a sibling component's checkout (NIDAVELLIR_DIR,
+#               MIMIR_DIR, XENFORO_K8S_DIR ...). Defaults to ../<name> relative
+#               to this script. Which repositories are hydrated is the realm's
+#               cluster/forgejo/claim.yaml list; one with no checkout here is
+#               snapshotted shallow from its GitHub upstream
+#               (HYDRATE_CLONE_MISSING=0 turns that off).
 #
 #   KUBE_CONTEXT  Optional. The kubectl context this run is for; the script
 #               refuses to start if the current context differs (it never
@@ -138,13 +141,6 @@ if [[ "$git_target" == "$GIT_FORGEJO_SERVICE" ]]; then ARGO_READS=forgejo; else 
 # Default to the historical localhost:3000 (kubectl port-forward path).
 # Override with GITEA_HOST to push directly via the server's ingress instead.
 GITEA_HOST="${GITEA_HOST:-localhost:3000}"
-GITEA_REPO_NAME="nordri"
-NIDAVELLIR_GITEA_REPO="nidavellir"
-MIMIR_GITEA_REPO="mimir"
-HEIMDALL_GITEA_REPO="heimdall"
-NIDAVELLIR_DIR="${NIDAVELLIR_DIR:-$(dirname "$SCRIPT_DIR")/nidavellir}"
-MIMIR_DIR="${MIMIR_DIR:-$(dirname "$SCRIPT_DIR")/mimir}"
-HEIMDALL_DIR="${HEIMDALL_DIR:-$(dirname "$SCRIPT_DIR")/heimdall}"
 
 # Vendored upstream mirrors (declared in the realm ecosystem.yaml with
 # tier: vendor). Unlike the working-tree repos above — which hydrate as a
@@ -198,12 +194,12 @@ if [[ "$TARGET_SERVER" == "seed" ]]; then
     gitops_ensure_org "$GITOPS_VENDOR_ORG" || exit 1
 fi
 
-# The same hydration as bootstrap: every checkout verbatim, no overlay sed, no
-# project stamp, no envs/ copy.
-hydrate_working_tree_repo "$SCRIPT_DIR" "$GITOPS_ORG" "$GITEA_REPO_NAME" "Update of nordri"
-hydrate_working_tree_repo "$NIDAVELLIR_DIR" "$GITOPS_ORG" "$NIDAVELLIR_GITEA_REPO" "Update of nidavellir"
-hydrate_working_tree_repo "$MIMIR_DIR" "$GITOPS_ORG" "$MIMIR_GITEA_REPO" "Update of mimir"
-hydrate_working_tree_repo "$HEIMDALL_DIR" "$GITOPS_ORG" "$HEIMDALL_GITEA_REPO" "Update of heimdall"
+# Every repository the realm's Forgejo claim declares (cluster/forgejo/claim.yaml),
+# the same hydration as bootstrap: each checkout verbatim, no overlay sed, no
+# project stamp, no envs/ copy; one with no checkout here is snapshotted from
+# GitHub (lib/hydrate.sh). The realm itself is in the list, so ArgoCD re-syncs
+# realm-owned config too (the realm root Application is bootstrap's).
+hydrate_realm_repos "$REALM_DIR" "$REALM" "$GITOPS_ORG" "Update"
 
 # Vendor mirrors: push real history + tags so in-cluster apps can pin exact
 # upstream refs (lib/hydrate.sh has the heads-vs-tags prune rationale). The seed
@@ -215,10 +211,6 @@ if [[ "$TARGET_SERVER" == "seed" ]]; then
 else
     echo "   vendor mirrors: left to Forgejo's own pull mirrors"
 fi
-
-# The whole realm checkout, so ArgoCD re-syncs realm-owned config. (The realm
-# root Application itself is applied by bootstrap.sh.)
-hydrate_working_tree_repo "$REALM_DIR" "$GITOPS_ORG" "$REALM" "Update of $REALM"
 
 echo "✅ Configuration Updated."
 # A hard-refresh annotation needs no argocd CLI and no login. It goes to every
