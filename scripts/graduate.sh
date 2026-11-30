@@ -47,7 +47,7 @@ ORG="$(gitops_canonical_org "$REALM")"; VORG="$(gitops_vendor_org "$REALM")"
 # umask first: every file under $work (passwords, curl config, askpass) is private from creation.
 umask 077; work=$(mktemp -d) || exit 1
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
-cleanup() { rm -rf "$work"; [[ -z "${FJ_AUTH:-}" ]] || rm -rf "$(dirname "$FJ_AUTH")"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
+cleanup() { rm -rf "$work"; [[ -z "${FJ_AUTH:-}" ]] || rm -rf "$(dirname "$FJ_AUTH")"; [[ -z "${SEED_AUTH:-}" ]] || rm -rf "$(dirname "$SEED_AUTH")"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
 trap cleanup EXIT
 
 # git asks this helper for passwords; the prompt names the server, so each gets its own.
@@ -142,14 +142,14 @@ preconditions() {
 }
 repoint_and_wait() { gitops_ensure_git_service "$1" || return 1; argo_hard_refresh_all; argo_wait_operations_done 900 && argo_wait_synced_healthy 1200; }
 refresh_seed() { # push Forgejo main verbatim into the seed, then ask its vendor mirrors to sync
-  echo "📤 refreshing the seed from Forgejo main"; local r d auth_file code
+  echo "📤 refreshing the seed from Forgejo main"; local r d code
   for r in "${REPOS[@]}"; do d="$work/r-$r"; git clone -q --branch main "$FJ_BASE/$ORG/$r.git" "$d" || return 1
     git -C "$d" push -q --force "$SEED_BASE/$ORG/$r.git" HEAD:refs/heads/main || return 1; done
-  auth_file=$(gitea_curl_auth_file) || return 1
+  SEED_AUTH=$(gitea_curl_auth_file) || return 1
   while IFS=$'\t' read -r r _; do [[ -z "$r" ]] && continue
-    code=$(curl -sS -o /dev/null -w '%{http_code}' -K "$auth_file" -X POST "$GITEA_API_URL/api/v1/repos/$VORG/$r/mirror-sync" 2>/dev/null) || true
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -K "$SEED_AUTH" -X POST "$GITEA_API_URL/api/v1/repos/$VORG/$r/mirror-sync" 2>/dev/null) || true
     [[ "$code" == 2* ]] || echo "⚠ mirror-sync of $VORG/$r failed (HTTP ${code:-none}); the run goes on" >&2; done <<<"$PINS"
-  rm -rf "$(dirname "$auth_file")"
+  rm -rf "$(dirname "$SEED_AUTH")"; SEED_AUTH=""
 }
 report_unverified() { # Forgejo unreadable: seed snapshot's Source-Commit trailer vs the commit the puller recorded
   echo "⚠ Forgejo cannot be read: comparing the seed snapshots' Source-Commit trailers with the revisions the cluster recorded (UNVERIFIED)"

@@ -116,10 +116,11 @@ printf '%s' '{"repos":{"nordri":{"lastResult":"ok","commit":"aaa"},"mimir":{"las
 printf '%s' '{"repos":{"nordri":{"lastResult":"ok","commit":"aaa"},"mimir":{"lastResult":"error","commit":"aaa"}}}' > "$work/state-bad.json"
 jobs() { # $1 older succeeded, $2 newer succeeded (any value; "none" drops the newer one)
   # Jobs are ordered by creationTimestamp (no startTime: a Job not yet started must still count);
-  # two newer decoys must be ignored: another CronJob's Job, and a non-CronJob owner of the same name.
-  local newer=',{"metadata":{"creationTimestamp":"2026-11-30T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":'"$2"'}}'
+  # the newer matching Job is listed first so an unsorted or startTime-sorted read fails; two newer
+  # decoys must be ignored: another CronJob's Job, and a non-CronJob owner of the same name.
+  local newer='{"metadata":{"creationTimestamp":"2026-11-30T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":'"$2"'}},'
   [[ "$2" == none ]] && newer=''
-  printf '{"items":[{"metadata":{"creationTimestamp":"2026-11-29T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":%s}},{"metadata":{"creationTimestamp":"2026-12-01T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"other"}]},"status":{"succeeded":0}}%s,{"metadata":{"creationTimestamp":"2026-12-02T10:00:00Z","ownerReferences":[{"kind":"Workflow","name":"forgejo-puller"}]},"status":{"succeeded":0}}]}' "$1" "$newer"
+  printf '{"items":[%s{"metadata":{"creationTimestamp":"2026-11-29T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":%s}},{"metadata":{"creationTimestamp":"2026-12-01T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"other"}]},"status":{"succeeded":0}},{"metadata":{"creationTimestamp":"2026-12-02T10:00:00Z","ownerReferences":[{"kind":"Workflow","name":"forgejo-puller"}]},"status":{"succeeded":0}}]}' "$newer" "$1"
 }
 jobs 1 1 > "$work/jobs-ok.json"; jobs 1 0 > "$work/jobs-newest-failed.json"; jobs 0 none > "$work/jobs-none-ok.json"
 printf '{"items":[{"metadata":{"ownerReferences":[{"name":"other"}]},"status":{"startTime":"2026-12-01T10:00:00Z","succeeded":1}}]}' > "$work/jobs-nopuller.json"
@@ -229,7 +230,6 @@ STUB_FJ_DOWN=1 STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G
 check "unverified report compares trailer with the recorded commit" '[[ $rc -eq 2 ]] && said "seed snapshot from aaa, cluster recorded aaa same"'
 STUB_FJ_DOWN=1 STUB_TRAILER=zzz STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
 check "unverified report flags a different commit" 'said "DIFFERENT"'
-STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
 STUB_SEED_FETCH_FAIL=1 STUB_FJ_DOWN=1 STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
 check "unverified report: an unreadable seed snapshot says unreadable, not DIFFERENT" '[[ $rc -eq 2 ]] && said "unreadable" && ! said "DIFFERENT"'
 STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
