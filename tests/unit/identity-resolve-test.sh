@@ -139,4 +139,28 @@ check "a realm file repeating the defaults' gcpRegion is accepted" "[[ $rc -eq 0
 check "tailnet default for prod is the cluster" "[[ \$(identity_tailnet_default homelab-prod prod) == homelab-prod ]]"
 check "tailnet default for test is empty" "[[ -z \$(identity_tailnet_default homelab-test test) ]]"
 
+# tlsDomains: the apex domains, comma-separated, whose wildcards the environment's
+# certificate must cover (the vegvisir patch adds `*.<d>` per entry, so a `*.`
+# entry here is refused, as is anything not a lowercase DNS name with a dot).
+# Spaces around the commas are dropped; an empty entry is refused.
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: cmdbee.org, terasology.org\n' > "$work/realm/clusters/gke-tls.yaml"
+out=$(identity_resolve "$work/realm" gke-tls); rc=$?
+check "tlsDomains is carried, normalised to a comma-separated list" "[[ $rc -eq 0 && \"\$out\" == *'tlsDomains=cmdbee.org,terasology.org'* ]]"
+out=$(identity_resolve "$work/realm" gke-prod)
+check "tlsDomains is empty when unset" "[[ \"\$out\" == *'tlsDomains='$'\n'* || \"\$out\" == *'tlsDomains=' ]]"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: *.cmdbee.org\n' > "$work/realm/clusters/gke-tls-wild.yaml"
+err=$(identity_resolve "$work/realm" gke-tls-wild 2>&1 >/dev/null); rc=$?
+check "a wildcard entry in tlsDomains is refused, naming the key" "[[ $rc -eq 1 && \"\$err\" == *tlsDomains* ]]"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: Cmdbee.org\n' > "$work/realm/clusters/gke-tls-upper.yaml"
+identity_resolve "$work/realm" gke-tls-upper >/dev/null 2>&1; rc=$?
+check "an upper-case tlsDomains entry is refused" "[[ $rc -eq 1 ]]"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: localhost\n' > "$work/realm/clusters/gke-tls-dotless.yaml"
+identity_resolve "$work/realm" gke-tls-dotless >/dev/null 2>&1; rc=$?
+check "a dotless tlsDomains entry is refused" "[[ $rc -eq 1 ]]"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: cmdbee.org,,terasology.org\n' > "$work/realm/clusters/gke-tls-empty.yaml"
+identity_resolve "$work/realm" gke-tls-empty >/dev/null 2>&1; rc=$?
+check "an empty tlsDomains entry is refused" "[[ $rc -eq 1 ]]"
+out=$(NORDRI_IDENTITY_TLSDOMAINS=example.org identity_resolve "$work/realm" gke-prod)
+check "a tlsDomains env override is validated and carried" "[[ \"\$out\" == *'tlsDomains=example.org'* ]]"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

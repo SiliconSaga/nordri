@@ -74,9 +74,10 @@ apply_configmap() {
 }
 
 apply_cluster_secret() {
-    local cluster env role maturity tailnet project tailnet_flag
+    local cluster env role maturity tailnet project tls domain tailnet_flag
     cluster="$(value_of cluster)"; env="$(value_of environment)"; role="$(value_of role)"
     maturity="$(value_of maturity)"; tailnet="$(value_of tailnetNode)"; project="$(value_of gcpProject)"
+    tls="$(value_of tlsDomains)"; domain="$(value_of domain)"
     tailnet_flag=false; [[ -n "$tailnet" ]] && tailnet_flag=true
     kubectl create namespace argo --dry-run=client -o yaml | kubectl apply -f - >/dev/null
     cat <<EOF | kubectl apply -f - >/dev/null || exit 1
@@ -95,6 +96,8 @@ metadata:
     nordri.siliconsaga.org/tailnet-node: "$tailnet"
     nordri.siliconsaga.org/gcp-project: "$project"
     nordri.siliconsaga.org/maturity: "$maturity"
+    nordri.siliconsaga.org/domain: "$domain"
+    nordri.siliconsaga.org/tls-domains: "$tls"
 type: Opaque
 stringData:
   name: in-cluster

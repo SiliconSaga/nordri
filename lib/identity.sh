@@ -11,7 +11,7 @@
 IDENTITY_NAMESPACE="nordri"
 IDENTITY_CONFIGMAP="cluster-identity"
 IDENTITY_REQUIRED="cluster environment role maturity"
-IDENTITY_KEYS="cluster environment role maturity sourceRef tailnetNode storageClass domain harborRole harborCentral gcpProject gcpRegion pullerSchedule"
+IDENTITY_KEYS="cluster environment role maturity sourceRef tailnetNode storageClass domain harborRole harborCentral gcpProject gcpRegion pullerSchedule tlsDomains"
 NORDRI_LIB_DIR="${NORDRI_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 
 # Is <key> one of IDENTITY_KEYS? A typo'd key would otherwise be dropped silently.
@@ -63,6 +63,26 @@ identity_tailnet_stamp() {
     local cluster="$1" live="${2:-}"
     if [[ -n "$live" && "$live" == "$cluster"-* ]]; then printf '%s' "$live"; return 0; fi
     printf '%s-%s' "$cluster" "$(date -u +%Y%m%d-%H%M)"
+}
+
+# tlsDomains: the apex domains, comma-separated, whose wildcards the environment's
+# certificate must cover beyond `domain` (nidavellir's vegvisir patch adds
+# `*.<d>` for each, from the cluster Secret's tls-domains annotation). So the
+# list is wildcard-only: an entry is a lowercase DNS name with a dot and no
+# `*.`; spaces around the commas are dropped; an empty entry (a stray comma) is
+# refused rather than skipped. Prints the normalised list.
+identity_normalize_tls_domains() {
+    local rest="${1// /}" item out=""
+    [[ -n "$rest" ]] || { echo "identity: tlsDomains is set but empty" >&2; return 1; }
+    while :; do
+        item="${rest%%,*}"
+        [[ "$item" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+            || { echo "identity: tlsDomains entry '$item' is not a lowercase apex domain (no wildcard: the certificate patch adds *.<domain> itself)" >&2; return 1; }
+        out="${out:+$out,}$item"
+        [[ "$rest" == *,* ]] || break
+        rest="${rest#*,}"
+    done
+    printf '%s' "$out"
 }
 
 # Merge the layers for <cluster> and print sorted key=value lines. Every key in
@@ -136,6 +156,9 @@ identity_resolve() {
         "") merged[tailnetNode]="$(identity_tailnet_default "$cluster" "${merged[role]}")" ;;
         stamped) merged[tailnetNode]="$(identity_tailnet_stamp "$cluster" "${IDENTITY_LIVE_TAILNET:-}")" ;;
     esac
+    if [[ -n "${merged[tlsDomains]:-}" ]]; then
+        merged[tlsDomains]="$(identity_normalize_tls_domains "${merged[tlsDomains]}")" || return 1
+    fi
     for key in $IDENTITY_KEYS; do printf '%s=%s\n' "$key" "${merged[$key]:-}"; done | LC_ALL=C sort
 }
 
