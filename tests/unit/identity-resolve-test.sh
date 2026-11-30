@@ -160,6 +160,17 @@ check "a dotless tlsDomains entry is refused" "[[ $rc -eq 1 ]]"
 printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: cmdbee.org,,terasology.org\n' > "$work/realm/clusters/gke-tls-empty.yaml"
 identity_resolve "$work/realm" gke-tls-empty >/dev/null 2>&1; rc=$?
 check "an empty tlsDomains entry is refused" "[[ $rc -eq 1 ]]"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: cmd bee.org\n' > "$work/realm/clusters/gke-tls-inner-space.yaml"
+err=$(identity_resolve "$work/realm" gke-tls-inner-space 2>&1 >/dev/null); rc=$?
+check "a space inside a tlsDomains entry is refused (only the edges are trimmed)" "[[ $rc -eq 1 && \"\$err\" == *'cmd bee.org'* ]]"
+long_label="$(printf 'a%.0s' $(seq 1 64))"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: %s.org\n' "$long_label" > "$work/realm/clusters/gke-tls-long-label.yaml"
+err=$(identity_resolve "$work/realm" gke-tls-long-label 2>&1 >/dev/null); rc=$?
+check "a tlsDomains label over 63 octets is refused" "[[ $rc -eq 1 && \"\$err\" == *'63'* ]]"
+long_name="$(printf 'a%.0s' $(seq 1 63)).$(printf 'b%.0s' $(seq 1 63)).$(printf 'c%.0s' $(seq 1 63)).$(printf 'd%.0s' $(seq 1 60)).org"
+printf 'environment: gke\nrole: prod\nmaturity: bootstrap\ngcpProject: example-project\ntlsDomains: %s\n' "$long_name" > "$work/realm/clusters/gke-tls-long-name.yaml"
+err=$(identity_resolve "$work/realm" gke-tls-long-name 2>&1 >/dev/null); rc=$?
+check "a tlsDomains entry whose wildcard would exceed 253 octets is refused" "[[ $rc -eq 1 && \"\$err\" == *'253'* ]]"
 out=$(NORDRI_IDENTITY_TLSDOMAINS=example.org identity_resolve "$work/realm" gke-prod)
 check "a tlsDomains env override is validated and carried" "[[ \"\$out\" == *'tlsDomains=example.org'* ]]"
 

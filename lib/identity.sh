@@ -69,15 +69,23 @@ identity_tailnet_stamp() {
 # certificate must cover beyond `domain` (nidavellir's vegvisir patch adds
 # `*.<d>` for each, from the cluster Secret's tls-domains annotation). So the
 # list is wildcard-only: an entry is a lowercase DNS name with a dot and no
-# `*.`; spaces around the commas are dropped; an empty entry (a stray comma) is
-# refused rather than skipped. Prints the normalised list.
+# `*.`, every label at most 63 octets and `*.<entry>` within 253; spaces around
+# an entry are trimmed (one inside it is refused); an empty entry (a stray comma)
+# is refused rather than skipped. Prints the normalised list.
 identity_normalize_tls_domains() {
-    local rest="${1// /}" item out=""
-    [[ -n "$rest" ]] || { echo "identity: tlsDomains is set but empty" >&2; return 1; }
+    local rest="$1" item label out=""
+    local -a labels
+    [[ -n "${rest// /}" ]] || { echo "identity: tlsDomains is set but empty" >&2; return 1; }
     while :; do
         item="${rest%%,*}"
+        item="${item#"${item%%[! ]*}"}"; item="${item%"${item##*[! ]}"}"
         [[ "$item" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
             || { echo "identity: tlsDomains entry '$item' is not a lowercase apex domain (no wildcard: the certificate patch adds *.<domain> itself)" >&2; return 1; }
+        [[ ${#item} -le 251 ]] || { echo "identity: tlsDomains entry '$item' is too long for *.<domain> (253 octets)" >&2; return 1; }
+        IFS=. read -r -a labels <<< "$item"
+        for label in "${labels[@]}"; do
+            [[ ${#label} -le 63 ]] || { echo "identity: tlsDomains entry '$item' has a label over 63 octets" >&2; return 1; }
+        done
         out="${out:+$out,}$item"
         [[ "$rest" == *,* ]] || break
         rest="${rest#*,}"

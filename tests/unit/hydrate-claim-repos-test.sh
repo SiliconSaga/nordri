@@ -66,6 +66,7 @@ check "nordri is this checkout" "[[ \$(hydrate_source_dir nordri realm-x \"\$wor
 check "a component is the sibling directory" "[[ \$(hydrate_source_dir mimir realm-x \"\$work/realms/realm-x\") == \"\$work/components/mimir\" ]]"
 check "<NAME>_DIR overrides the sibling" "[[ \$(NIDAVELLIR_DIR=/elsewhere/nida hydrate_source_dir nidavellir realm-x \"\$work/realms/realm-x\") == /elsewhere/nida ]]"
 check "a hyphenated name maps to an underscored variable" "[[ \$(XENFORO_K8S_DIR=/elsewhere/forum hydrate_source_dir xenforo-k8s realm-x \"\$work/realms/realm-x\") == /elsewhere/forum ]]"
+check "a name that makes no valid variable name falls back to the sibling" "[[ \$(hydrate_source_dir foo.bar realm-x \"\$work/realms/realm-x\" 2>/dev/null) == \"\$work/components/foo.bar\" ]]"
 
 # Hydrating them all: the push itself is stubbed, git is a recording stub whose
 # clone creates the directory it was asked for.

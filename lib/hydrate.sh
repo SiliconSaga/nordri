@@ -188,13 +188,15 @@ hydrate_claim_repos() { # $1 realm_dir
 # Where a claim repository's checkout is: the realm's own repository is the
 # realm checkout, nordri is this checkout, any other is <NAME>_DIR (the name
 # upper-cased, '-' as '_': NIDAVELLIR_DIR, XENFORO_K8S_DIR) or else the sibling
-# directory next to nordri (the workspace's components/<name>).
+# directory next to nordri (the workspace's components/<name>); a name that makes
+# no valid variable name (a dot, say) only has the sibling.
 hydrate_source_dir() { # $1 name $2 realm $3 realm_dir
     local name="$1" var
     if [[ "$name" == "$2" ]]; then printf '%s' "$3"; return 0; fi
     if [[ "$name" == nordri ]]; then printf '%s' "$SCRIPT_DIR"; return 0; fi
     var="$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')_DIR"
-    printf '%s' "${!var:-$(dirname "$SCRIPT_DIR")/$name}"
+    if [[ "$var" =~ ^[A-Z_][A-Z0-9_]*$ && -n "${!var:-}" ]]; then printf '%s' "${!var}"; return 0; fi
+    printf '%s' "$(dirname "$SCRIPT_DIR")/$name"
 }
 
 # Hydrate every repository the realm's claim declares into <owner>, in claim
