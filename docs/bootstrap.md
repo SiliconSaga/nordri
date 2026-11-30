@@ -298,13 +298,15 @@ repoints it at the cluster's Forgejo (it follows kubectl's current context and
 refuses when the live identity names another cluster). The repositories it
 checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
 
-- **Graduate** (default): needs maturity `durable`, a healthy Forgejo with
+- **Graduate** (default): needs maturity `durable` or `full`, a healthy Forgejo with
   `main` on every claimed repository, every vendor mirror and every vendor tag
   the Applications pin, and, on a `prod` cluster, a successful puller run
   (the `forgejo-puller-state` ConfigMap, or until it exists the newest Job of
   CronJob `forgejo-puller`). It then compares the seed's trees with Forgejo's;
   any difference stops it with exit 2 unless `--accept-diff`. A `test`-role
-  cluster has its Forgejo filled first, by a verbatim push of the seed's trees.
+  cluster has its Forgejo filled first, by a verbatim push of the seed's trees
+  (so an empty Forgejo can pass), which means a refusal from the vendor-mirror,
+  tag or puller checks can come after Forgejo was written.
   Then it repoints, hard-refreshes and waits for Synced and Healthy.
 - **`--rollback`**: repoints at the seed. It compares the same way
   (`--accept-diff`); `--refresh-seed` first pushes Forgejo's `main` into the

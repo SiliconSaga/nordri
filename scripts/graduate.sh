@@ -47,7 +47,7 @@ ORG="$(gitops_canonical_org "$REALM")"; VORG="$(gitops_vendor_org "$REALM")"
 # umask first: every file under $work (passwords, curl config, askpass) is private from creation.
 umask 077; work=$(mktemp -d) || exit 1
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
-cleanup() { rm -rf "$work"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
+cleanup() { rm -rf "$work"; [[ -z "${FJ_AUTH:-}" ]] || rm -rf "$(dirname "$FJ_AUTH")"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
 trap cleanup EXIT
 
 # git asks this helper for passwords; the prompt names the server, so each gets its own.
@@ -56,22 +56,25 @@ git_auth_setup() {
   # shellcheck disable=SC2016  # $1 is the helper's own, expanded when git runs it
   printf '#!/bin/sh\ncase "$1" in\n  *:3001*) cat "%s/fjpw" ;;\n  *) cat "%s/seedpw" ;;\nesac\n' "$work" "$work" > "$work/askpass"
   chmod 700 "$work/askpass"; export GIT_ASKPASS="$work/askpass" GIT_TERMINAL_PROMPT=0
+  # git asks configured credential helpers before GIT_ASKPASS (and would store the answer): an empty value resets the list.
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
 }
 seed_open() { seed_access_open || return 1; SEED_BASE="$GITEA_SCHEME://$GITEA_USER@$GITEA_HOST"; git_auth_setup; }
-forgejo_open() { # port-forward forgejo-http on 3001; sets FJ_URL FJ_BASE; idempotent
+forgejo_open() { # port-forward forgejo-http on 3001; sets FJ_URL FJ_BASE FJ_AUTH; idempotent; every failure prints its own message
   [[ -z "${FJ_BASE:-}" ]] || return 0
   local user fam
   kubectl port-forward svc/forgejo-http -n forgejo 3001:3000 >/dev/null 2>&1 & PF_FJ=$!
   for _ in $(seq 1 30); do curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 && break; sleep 1; done
-  curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 || return 1
-  fam=$(curl -fsS --max-time 5 http://localhost:3001/api/v1/version 2>/dev/null | jq -r '.version // empty' 2>/dev/null)
-  [[ "$fam" == *+gitea-* ]] || { echo "❌ localhost:3001 does not answer as Forgejo; stop whatever holds the port" >&2; return 1; }
-  user=$(kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.username}' | base64 -d) && [[ -n "$user" ]] || return 1
-  kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.password}' | base64 -d > "$work/fjpw" || return 1
-  printf 'user = "%s:%s"\n' "$user" "$(cat "$work/fjpw")" > "$work/fj.cfg"
+  curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 || { echo "❌ Forgejo is not answering /api/healthz" >&2; return 1; }
+  fam=$(GITEA_PROBE_URL=http://localhost:3001/api/v1/version seed_access_server_family)
+  [[ "$fam" == forgejo ]] || { echo "❌ localhost:3001 does not answer as Forgejo (${fam:-version unreadable}); stop whatever holds the port" >&2; return 1; }
+  user=$(kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.username}' | base64 -d) || { echo "❌ could not read the forgejo/forgejo-admin username" >&2; return 1; }
+  [[ -n "$user" ]] || { echo "❌ forgejo/forgejo-admin has an empty username" >&2; return 1; }
+  kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.password}' | base64 -d > "$work/fjpw" || { echo "❌ could not read the forgejo/forgejo-admin password" >&2; return 1; }
+  FJ_AUTH=$(GITEA_USER="$user" GITEA_PASS="$(cat "$work/fjpw")" gitea_curl_auth_file) || { echo "❌ could not write the Forgejo curl config" >&2; return 1; }
   FJ_URL=http://localhost:3001; FJ_BASE="http://$user@localhost:3001"; git_auth_setup
 }
-fj_api() { curl -sS -o "$work/resp" -w '%{http_code}' -K "$work/fj.cfg" "$FJ_URL/api/v1$1"; }
+fj_api() { curl -sS -o "$work/resp" -w '%{http_code}' -K "$FJ_AUTH" "$FJ_URL/api/v1$1"; }
 # Tags every Application pins on a vendor repository: PINS holds "repo<TAB>tag" lines.
 load_pins() {
   [[ -z "${PINS_LOADED:-}" ]] || return 0
@@ -121,15 +124,15 @@ puller_ok() {
   fi
   grep -q NotFound "$work/err" || { echo "❌ could not read forgejo/forgejo-puller-state: $(tr -d '\r' < "$work/err")" >&2; return 1; }
   jobs=$(kubectl get jobs -n forgejo -o json 2>"$work/err") || { echo "❌ could not read the forgejo Jobs: $(tr -d '\r' < "$work/err")" >&2; return 1; }
-  n=$(jq -r '[.items[] | select(any(.metadata.ownerReferences[]?; .name == "forgejo-puller"))] | sort_by(.status.startTime) | if length == 0 then "none" else (last.status.succeeded // 0) end' <<<"$jobs" 2>/dev/null)
+  n=$(jq -r '[.items[] | select(any(.metadata.ownerReferences[]?; .kind == "CronJob" and .name == "forgejo-puller"))] | sort_by(.metadata.creationTimestamp) | if length == 0 then "none" else (last.status.succeeded // 0) end' <<<"$jobs" 2>/dev/null)
   [[ "$n" =~ ^[0-9]+$ && "$n" -ge 1 ]] && return 0
   if [[ "$n" == none ]]; then echo "❌ no Job of CronJob forgejo-puller exists, so the puller has not been seen to succeed" >&2
   else echo "❌ the newest Job of CronJob forgejo-puller did not succeed" >&2; fi
   return 1
 }
-maturity_ok() { [[ "$MATURITY" == durable || "$MATURITY" == full ]] || { echo "❌ maturity is '$MATURITY'; graduation needs durable" >&2; return 1; }; }
+maturity_ok() { [[ "$MATURITY" == durable || "$MATURITY" == full ]] || { echo "❌ maturity is '$MATURITY'; graduation needs durable or full" >&2; return 1; }; }
 preconditions() {
-  forgejo_open || { echo "❌ Forgejo is not answering /api/healthz" >&2; return 1; }
+  forgejo_open || return 1
   load_pins || return 1
   local r code
   for r in "${REPOS[@]}"; do code=$(fj_api "/repos/$ORG/$r/branches/main"); [[ "$code" == 200 ]] || { echo "❌ Forgejo $ORG/$r has no main (HTTP $code)" >&2; return 1; }; done
@@ -139,18 +142,21 @@ preconditions() {
 }
 repoint_and_wait() { gitops_ensure_git_service "$1" || return 1; argo_hard_refresh_all; argo_wait_operations_done 900 && argo_wait_synced_healthy 1200; }
 refresh_seed() { # push Forgejo main verbatim into the seed, then ask its vendor mirrors to sync
-  echo "📤 refreshing the seed from Forgejo main"; local r d auth_file
+  echo "📤 refreshing the seed from Forgejo main"; local r d auth_file code
   for r in "${REPOS[@]}"; do d="$work/r-$r"; git clone -q --branch main "$FJ_BASE/$ORG/$r.git" "$d" || return 1
     git -C "$d" push -q --force "$SEED_BASE/$ORG/$r.git" HEAD:refs/heads/main || return 1; done
   auth_file=$(gitea_curl_auth_file) || return 1
   while IFS=$'\t' read -r r _; do [[ -z "$r" ]] && continue
-    curl -sS -o /dev/null -K "$auth_file" -X POST "$GITEA_API_URL/api/v1/repos/$VORG/$r/mirror-sync" || true; done <<<"$PINS"
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -K "$auth_file" -X POST "$GITEA_API_URL/api/v1/repos/$VORG/$r/mirror-sync" 2>/dev/null) || true
+    [[ "$code" == 2* ]] || echo "⚠ mirror-sync of $VORG/$r failed (HTTP ${code:-none}); the run goes on" >&2; done <<<"$PINS"
   rm -rf "$(dirname "$auth_file")"
 }
 report_unverified() { # Forgejo unreadable: seed snapshot's Source-Commit trailer vs the commit the puller recorded
   echo "⚠ Forgejo cannot be read: comparing the seed snapshots' Source-Commit trailers with the revisions the cluster recorded (UNVERIFIED)"
   local r d trailer rec
-  for r in "${REPOS[@]}"; do d="$work/s-$r"; git init -q "$d"; git -C "$d" fetch -q --depth 1 "$SEED_BASE/$ORG/$r.git" HEAD
+  for r in "${REPOS[@]}"; do d="$work/s-$r"; git init -q "$d"
+    if ! git -C "$d" fetch -q --depth 1 "$SEED_BASE/$ORG/$r.git" HEAD 2>/dev/null; then
+      printf '   %-18s seed snapshot unreadable\n' "$r"; continue; fi
     trailer=$(git -C "$d" log -1 --format=%B FETCH_HEAD | sed -n 's/^Source-Commit: //p')
     rec=$(kubectl get configmap -n forgejo forgejo-puller-state -o jsonpath='{.data.state\.json}' 2>/dev/null | jq -r --arg n "$r" '.repos[$n].commit // ""' 2>/dev/null)
     printf '   %-18s seed snapshot from %s, cluster recorded %s %s\n' "$r" "${trailer:-?}" "${rec:-?}" "$([[ "$trailer" == "$rec" && -n "$rec" ]] && echo same || echo DIFFERENT)"
@@ -160,7 +166,7 @@ report_unverified() { # Forgejo unreadable: seed snapshot's Source-Commit traile
 do_graduate() {
   seed_open || return 1
   maturity_ok || return 1
-  forgejo_open || { echo "❌ Forgejo is not answering /api/healthz" >&2; return 1; }
+  forgejo_open || return 1
   if [[ "$ROLE" == test ]]; then populate_test_forgejo || return 1; fi
   preconditions || return 1
   echo "🔍 content: seed HEAD vs Forgejo main"
@@ -171,13 +177,17 @@ do_graduate() {
 do_rollback() {
   seed_open || return 1
   load_pins || return 1
+  local fj=0; forgejo_open && fj=1
+  # The refresh comes first: it is what puts a missing seed tag back (the mirror sync).
+  if [[ $REFRESH_SEED -eq 1 ]]; then
+    [[ $fj -eq 1 ]] || { echo "❌ --refresh-seed needs Forgejo readable" >&2; return 1; }
+    refresh_seed || return 1
+  fi
   tags_resolve_on "$SEED_BASE" || { echo "❌ a pinned vendor tag does not resolve on the seed; rollback would leave that Application unable to sync" >&2; return 1; }
-  if forgejo_open; then
-    if [[ $REFRESH_SEED -eq 1 ]]; then refresh_seed || return 1; fi
+  if [[ $fj -eq 1 ]]; then
     echo "🔍 content: Forgejo main vs seed HEAD"
     check_content "$FJ_BASE" "$SEED_BASE" "rollback would change what the cluster runs (or use --refresh-seed)" || return $?
   else
-    [[ $REFRESH_SEED -eq 0 ]] || { echo "❌ --refresh-seed needs Forgejo readable" >&2; return 1; }
     report_unverified
     [[ $ACCEPT_UNVERIFIED -eq 1 ]] || { echo "❌ unverified; re-run with --accept-unverified to repoint anyway" >&2; return 2; }
   fi

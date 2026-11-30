@@ -12,13 +12,17 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 fails=0
 check() { if eval "$2"; then echo "ok - $1"; else echo "NOT OK - $1"; fails=$((fails+1)); fi; }
 
+for f in scripts/graduate.sh tests/unit/graduate-test.sh; do
+  check "$f is executable in the index (100755)" '[[ "$(git -C "$root" ls-files -s "$f" | cut -c1-6)" == 100755 ]]'
+done
+
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/nordri/scripts" "$work/nordri/lib" "$work/bin" "$work/realm"
 cp "$root/scripts/graduate.sh" "$work/nordri/scripts/graduate.sh" 2>/dev/null
-export LOG="$work/log" OUT="$work/out"
+export LOG="$work/log" OUT="$work/out" FJ_MARK="$work/fj-pushed" ASKOUT="$work/askpass.out"
 
 stub() { printf '%s\n' "$2" > "$work/nordri/$1"; }
-stub lib/gitea.sh 'gitea_curl_auth_file() { local d; d=$(mktemp -d); printf "user = \"x\"\n" > "$d/auth.curl"; echo "CALL gitea_curl_auth_file" >> "$LOG"; printf "%s" "$d/auth.curl"; }'
+stub lib/gitea.sh 'gitea_curl_auth_file() { local d; d=$(mktemp -d); printf "user = \"x\"\n" > "$d/auth.curl"; echo "CALL gitea_curl_auth_file $GITEA_USER" >> "$LOG"; printf "%s" "$d/auth.curl"; }'
 stub lib/hydrate.sh 'hydrate_claim_repos() { echo "CALL hydrate_claim_repos $1" >> "$LOG"; [[ -z "${STUB_CLAIM_FAIL:-}" ]] || { echo "claim unreadable" >&2; return 1; }; printf "nordri a/nordri\nmimir a/mimir\nheimdall a/heimdall\n"; }'
 stub lib/identity.sh 'identity_live_value() { case "$1" in cluster) printf "%s" "${STUB_LIVE_CLUSTER-c1}" ;; role) printf "%s" "${STUB_ROLE-lab}" ;; maturity) printf "%s" "${STUB_MATURITY-durable}" ;; environment) printf "%s" "${STUB_ENV-homelab}" ;; esac; }'
 stub lib/kube-context.sh 'require_kube_context() { echo "CALL require_kube_context $*" >> "$LOG"; }'
@@ -30,7 +34,8 @@ gitops_ensure_git_service() { echo "CALL gitops_ensure_git_service $1" >> "$LOG"
 stub lib/argo.sh 'argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all" >> "$LOG"; }
 argo_wait_operations_done() { echo "CALL argo_wait_operations_done $1" >> "$LOG"; }
 argo_wait_synced_healthy() { echo "CALL argo_wait_synced_healthy $1" >> "$LOG"; }'
-stub lib/seed-access.sh 'seed_access_open() { echo "CALL seed_access_open" >> "$LOG"; GITEA_USER=seeduser; GITEA_PASS=seedpw9; GITEA_HOST=localhost:3000; GITEA_SCHEME=http
+stub lib/seed-access.sh 'seed_access_server_family() { local v; v=$(curl -fsS --max-time 5 "$GITEA_PROBE_URL" | jq -r ".version // empty"); [[ -n "$v" ]] || return 1; if [[ "$v" == *+gitea-* ]]; then echo forgejo; else echo gitea; fi; }
+seed_access_open() { echo "CALL seed_access_open" >> "$LOG"; GITEA_USER=seeduser; GITEA_PASS=seedpw9; GITEA_HOST=localhost:3000; GITEA_SCHEME=http
   GITEA_API_URL=http://localhost:3000; GITEA_GIT_BASE=http://seeduser:seedpw9@localhost:3000; }'
 
 # kubectl: every call is logged; the cluster's answers come from STUB_* variables.
@@ -39,7 +44,7 @@ cat > "$work/bin/kubectl" <<'EOF'
 echo "kubectl $*" >> "$LOG"
 case "$*" in
   *port-forward*) exit 0 ;;
-  *jsonpath={.data.username}*) printf admin | base64; exit 0 ;;
+  *jsonpath={.data.username}*) printf '%s' "${STUB_FJ_USER-admin}" | base64; exit 0 ;;
   *jsonpath={.data.password}*) printf s3cr3tpw | base64; exit 0 ;;
   *forgejo-puller-state*)
     case "${STUB_STATE_MODE:-absent}" in
@@ -61,19 +66,24 @@ EOF
 cat > "$work/bin/git" <<'EOF'
 #!/usr/bin/env bash
 echo "git $*" >> "$LOG"
+echo "gitenv ${GIT_CONFIG_KEY_0:-}=${GIT_CONFIG_VALUE_0:-}" >> "$LOG"
+if [[ -n "${STUB_ASKPASS_PROBE:-}" && -n "${GIT_ASKPASS:-}" ]]; then
+  { "$GIT_ASKPASS" "Password for 'http://u@localhost:3000': "; echo; "$GIT_ASKPASS" "Password for 'http://u@localhost:3001': "; echo; } > "$ASKOUT"
+fi
 dir=""; if [[ "$1" == -C ]]; then dir=$2; shift 2; fi
 cmd=$1; shift
 case "$cmd" in
   init) mkdir -p "${@: -1}" ;;
   clone) mkdir -p "${@: -1}" ;;
-  fetch) url=${*: -2:1}; if [[ "$url" == *3001* && -n "${STUB_FJ_TREE_FAIL:-}" ]]; then exit 1; fi; echo "$url" > "$dir/url" ;;
+  fetch) url=${*: -2:1}; if [[ "$url" == *3001* && -n "${STUB_FJ_TREE_FAIL:-}" ]]; then exit 1; fi
+    if [[ "$url" == *3000* && -n "${STUB_SEED_FETCH_FAIL:-}" ]]; then exit 1; fi; echo "$url" > "$dir/url" ;;
   rev-parse) url=$(cat "$dir/url"); repo=$(basename "$url" .git)
     if [[ -n "${STUB_SAME_TREES:-}" ]]; then echo "tree-$repo-0000000000"; elif [[ "$url" == *3001* ]]; then echo "treeF-$repo-0000000000"; else echo "treeS-$repo-0000000000"; fi ;;
   ls-remote) url=${*: -2:1}
     if [[ "$url" == *3001* && -n "${STUB_TAG_MISSING_FORGEJO:-}" ]]; then exit 2; fi
     if [[ "$url" != *3001* && -n "${STUB_TAG_MISSING_SEED:-}" ]]; then exit 2; fi ;;
   log) echo "Source-Commit: ${STUB_TRAILER:-aaa}" ;;
-  push) ;;
+  push) if [[ "$*" == *3001* ]]; then : > "$FJ_MARK"; fi ;;
 esac
 exit 0
 EOF
@@ -87,8 +97,10 @@ done
 code=200
 case "$url" in
   */api/healthz) [[ -z "${STUB_FJ_DOWN:-}" ]] || exit 22; exit 0 ;;
-  */api/v1/version) echo '{"version":"11.0.0+gitea-1.22.0"}'; exit 0 ;;
-  */branches/main) [[ -z "${STUB_MISSING_REPO:-}" || "$url" != */$STUB_MISSING_REPO/branches/main ]] || code=404 ;;
+  */api/v1/version) if [[ -n "${STUB_FJ_FAMILY:-}" ]]; then echo '{"version":"1.22.0"}'; else echo '{"version":"11.0.0+gitea-1.22.0"}'; fi; exit 0 ;;
+  */mirror-sync) [[ -z "${STUB_MIRROR_FAIL:-}" ]] || code=500 ;;
+  */branches/main) if [[ -n "${STUB_FJ_EMPTY:-}" && ! -e "$FJ_MARK" ]]; then code=404; fi
+    [[ -z "${STUB_MISSING_REPO:-}" || "$url" != */$STUB_MISSING_REPO/branches/main ]] || code=404 ;;
   */repos/*-vendor/*) [[ -z "${STUB_MISSING_VENDOR:-}" ]] || code=404 ;;
 esac
 [[ -z "$out" ]] || : > "$out"
@@ -103,14 +115,16 @@ export PATH="$work/bin:$PATH" REALM_DIR="$work/realm"
 printf '%s' '{"repos":{"nordri":{"lastResult":"ok","commit":"aaa"},"mimir":{"lastResult":"ok","commit":"aaa"},"heimdall":{"lastResult":"ok","commit":"aaa"}}}' > "$work/state-ok.json"
 printf '%s' '{"repos":{"nordri":{"lastResult":"ok","commit":"aaa"},"mimir":{"lastResult":"error","commit":"aaa"}}}' > "$work/state-bad.json"
 jobs() { # $1 older succeeded, $2 newer succeeded (any value; "none" drops the newer one)
-  local newer=',{"metadata":{"ownerReferences":[{"name":"forgejo-puller"}]},"status":{"startTime":"2026-11-30T10:00:00Z","succeeded":'"$2"'}}'
+  # Jobs are ordered by creationTimestamp (no startTime: a Job not yet started must still count);
+  # two newer decoys must be ignored: another CronJob's Job, and a non-CronJob owner of the same name.
+  local newer=',{"metadata":{"creationTimestamp":"2026-11-30T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":'"$2"'}}'
   [[ "$2" == none ]] && newer=''
-  printf '{"items":[{"metadata":{"ownerReferences":[{"name":"forgejo-puller"}]},"status":{"startTime":"2026-11-29T10:00:00Z","succeeded":%s}},{"metadata":{"ownerReferences":[{"name":"other"}]},"status":{"startTime":"2026-12-01T10:00:00Z","succeeded":0}}%s]}' "$1" "$newer"
+  printf '{"items":[{"metadata":{"creationTimestamp":"2026-11-29T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"forgejo-puller"}]},"status":{"succeeded":%s}},{"metadata":{"creationTimestamp":"2026-12-01T10:00:00Z","ownerReferences":[{"kind":"CronJob","name":"other"}]},"status":{"succeeded":0}}%s,{"metadata":{"creationTimestamp":"2026-12-02T10:00:00Z","ownerReferences":[{"kind":"Workflow","name":"forgejo-puller"}]},"status":{"succeeded":0}}]}' "$1" "$newer"
 }
 jobs 1 1 > "$work/jobs-ok.json"; jobs 1 0 > "$work/jobs-newest-failed.json"; jobs 0 none > "$work/jobs-none-ok.json"
 printf '{"items":[{"metadata":{"ownerReferences":[{"name":"other"}]},"status":{"startTime":"2026-12-01T10:00:00Z","succeeded":1}}]}' > "$work/jobs-nopuller.json"
 
-run() { : > "$LOG"; bash "$work/nordri/scripts/graduate.sh" "$@" > "$OUT" 2>&1; rc=$?; }
+run() { : > "$LOG"; rm -f "$FJ_MARK"; bash "$work/nordri/scripts/graduate.sh" "$@" > "$OUT" 2>&1; rc=$?; }
 line() { grep -n -m1 -- "$1" "$LOG" | cut -d: -f1; }
 logged() { grep -q -- "$1" "$LOG"; }
 said() { grep -q -- "$1" "$OUT"; }
@@ -128,8 +142,12 @@ STUB_SAME_TREES=1 run $G
 check "repository list comes from the realm claim, not a hardcoded list" 'logged "CALL hydrate_claim_repos $work/realm" && logged "mimir.git" && ! logged "nidavellir"'
 
 STUB_LIVE_CLUSTER=other run $G; check "live identity names another cluster: exit 1" '[[ $rc -eq 1 ]] && said "not .c1."'
-STUB_MATURITY=bootstrap run $G; check "maturity not durable: exit 1, names maturity" '[[ $rc -eq 1 ]] && said "maturity" && ! logged "gitops_ensure_git_service"'
-STUB_FJ_DOWN=1 run $G; check "Forgejo unhealthy: exit 1" '[[ $rc -eq 1 ]] && said "healthz" && ! logged "gitops_ensure_git_service"'
+STUB_MATURITY=bootstrap run $G; check "maturity not durable: exit 1, names maturity" '[[ $rc -eq 1 ]] && said "maturity" && said "durable or full" && ! logged "gitops_ensure_git_service"'
+STUB_FJ_DOWN=1 run $G; check "Forgejo unhealthy: exit 1, one accurate message" '[[ $rc -eq 1 ]] && said "healthz" && ! said "does not answer as Forgejo" && ! logged "gitops_ensure_git_service"'
+STUB_FJ_FAMILY=gitea run $G
+check "port 3001 answering as Gitea: one message naming the family, no healthz line" '[[ $rc -eq 1 ]] && said "does not answer as Forgejo" && ! said "healthz" && ! logged "gitops_ensure_git_service"'
+STUB_FJ_USER='' run $G
+check "empty forgejo-admin username: one message naming it, no healthz line" '[[ $rc -eq 1 ]] && said "forgejo-admin" && ! said "healthz" && ! logged "gitops_ensure_git_service"'
 STUB_MISSING_REPO=heimdall run $G; check "repository missing on Forgejo: exit 1 naming it" '[[ $rc -eq 1 ]] && said "heimdall"'
 STUB_MISSING_VENDOR=1 run $G; check "vendor mirror missing on Forgejo: exit 1" '[[ $rc -eq 1 ]] && said "vendor mirror"'
 STUB_TAG_MISSING_FORGEJO=1 STUB_SAME_TREES=1 run $G
@@ -140,6 +158,10 @@ run $G --accept-diff
 check "differing trees with --accept-diff: repoints" '[[ $rc -eq 0 ]] && logged "CALL gitops_ensure_git_service $FJ"'
 a=$(line "gitops_ensure_git_service"); b=$(line "argo_hard_refresh_all"); c=$(line "argo_wait_operations_done"); d=$(line "argo_wait_synced_healthy")
 check "repoint, then refresh, then both waits, in that order" '[[ -n "$a" && -n "$b" && -n "$c" && -n "$d" && $a -lt $b && $b -lt $c && $c -lt $d ]]'
+check "the Forgejo curl config comes from gitea_curl_auth_file with the admin user" 'logged "CALL gitea_curl_auth_file admin"'
+check "every git call resets credential helpers (GIT_CONFIG_*)" '[[ $(grep -c "^gitenv " "$LOG") -gt 0 && $(grep "^gitenv " "$LOG" | grep -vc "^gitenv credential.helper=$") -eq 0 ]]'
+STUB_ASKPASS_PROBE=1 run $G --accept-diff
+check "the askpass helper answers the seed password for :3000 and the Forgejo password for :3001" '[[ "$(cat "$ASKOUT")" == "$(printf "seedpw9\ns3cr3tpw\n")" ]]'
 STUB_FJ_TREE_FAIL=1 run $G --accept-diff
 check "a tree that cannot be read refuses even with --accept-diff" '[[ $rc -eq 1 ]] && said "unreadable" && ! logged "gitops_ensure_git_service"'
 STUB_SAME_TREES=1 run $G
@@ -169,6 +191,10 @@ STUB_ROLE=test STUB_SAME_TREES=1 run $G
 p=$(line "push .*3001"); e=$(line "gitops_ensure_git_service")
 check "test role pushes the seed's trees to Forgejo before the repoint" '[[ $rc -eq 0 && -n "$p" && -n "$e" && $p -lt $e ]]'
 check "the test-role push covers every claim repository" '[[ $(grep -c "push .*3001" "$LOG") -eq 3 ]]'
+STUB_FJ_EMPTY=1 STUB_ROLE=test STUB_SAME_TREES=1 run $G
+check "test role, Forgejo starts empty: filled, then the repository check passes and it repoints" '[[ $rc -eq 0 && -e "$FJ_MARK" ]] && logged "gitops_ensure_git_service $FJ"'
+STUB_FJ_EMPTY=1 STUB_ROLE=lab STUB_SAME_TREES=1 run $G
+check "lab role, Forgejo empty: refused naming the missing main, no push" '[[ $rc -eq 1 ]] && said "has no main" && ! logged "push"'
 STUB_ROLE=lab STUB_SAME_TREES=1 run $G
 check "lab role does not push" '! logged "push"'
 STUB_ROLE=test STUB_MATURITY=bootstrap run $G
@@ -187,7 +213,14 @@ STUB_TAG_MISSING_SEED=1 STUB_SAME_TREES=1 run $G --rollback
 check "rollback refuses when a pinned tag is missing on the seed" '[[ $rc -eq 1 ]] && said "seed" && ! logged "gitops_ensure_git_service"'
 STUB_SAME_TREES=1 run $G --rollback --refresh-seed
 check "--refresh-seed pushes Forgejo main to the seed (no credential in argv)" '[[ $rc -eq 0 ]] && logged "clone .*3001" && logged "push .*localhost:3000" && logged "mirror-sync"'
-check "mirror-sync authenticates through curl -K" 'grep "mirror-sync" "$LOG" | grep -q -- "-K" && logged "CALL gitea_curl_auth_file"'
+check "mirror-sync authenticates through curl -K" 'grep "mirror-sync" "$LOG" | grep -q -- "-K" && logged "CALL gitea_curl_auth_file seeduser"'
+check "a healthy mirror-sync prints no warning" '! said "mirror-sync of"'
+STUB_MIRROR_FAIL=1 STUB_SAME_TREES=1 run $G --rollback --refresh-seed
+check "a failed mirror-sync warns naming the mirror, and the run goes on" '[[ $rc -eq 0 ]] && said "mirror-sync of siliconsaga-vendor/keycloak-k8s-resources failed" && logged "gitops_ensure_git_service gitea-http"'
+STUB_TAG_MISSING_SEED=1 STUB_SAME_TREES=1 run $G --rollback --refresh-seed
+a=$(line "push .*localhost:3000"); b=$(line "ls-remote")
+check "--refresh-seed runs before the seed tag check (so it can fix a missing tag)" '[[ -n "$a" && -n "$b" && $a -lt $b ]] && logged "mirror-sync"'
+STUB_SAME_TREES=1 run $G --rollback --refresh-seed
 check "no credential in argv, the log or the output (rollback)" '! grep -q "s3cr3tpw\|seedpw9" "$LOG" "$OUT"'
 
 STUB_FJ_DOWN=1 run $G --rollback
@@ -196,6 +229,9 @@ STUB_FJ_DOWN=1 STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G
 check "unverified report compares trailer with the recorded commit" '[[ $rc -eq 2 ]] && said "seed snapshot from aaa, cluster recorded aaa same"'
 STUB_FJ_DOWN=1 STUB_TRAILER=zzz STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
 check "unverified report flags a different commit" 'said "DIFFERENT"'
+STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
+STUB_SEED_FETCH_FAIL=1 STUB_FJ_DOWN=1 STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
+check "unverified report: an unreadable seed snapshot says unreadable, not DIFFERENT" '[[ $rc -eq 2 ]] && said "unreadable" && ! said "DIFFERENT"'
 STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
 check "rollback, Forgejo down, --accept-unverified: repoints; absent state prints ?" '[[ $rc -eq 0 ]] && logged "gitops_ensure_git_service gitea-http" && said "cluster recorded ?"'
 STUB_FJ_DOWN=1 run $G --rollback --refresh-seed --accept-unverified
