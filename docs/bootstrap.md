@@ -290,6 +290,32 @@ preserves the existing admin user on upgrade. The supported flow:
 This is a temporary state — the longer-term plan is to drive Gitea
 credentials through OpenBAO once it ships in Nidavellir.
 
+## Graduation
+
+A cluster reads its Git through the stable Service `gitops/git`, which
+bootstrap points at the seed Gitea. `scripts/graduate.sh <realm> <cluster>`
+repoints it at the cluster's Forgejo (it follows kubectl's current context and
+refuses when the live identity names another cluster). The repositories it
+checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
+
+- **Graduate** (default): needs maturity `durable`, a healthy Forgejo with
+  `main` on every claimed repository, every vendor mirror and every vendor tag
+  the Applications pin, and, on a `prod` cluster, a successful puller run
+  (the `forgejo-puller-state` ConfigMap, or until it exists the newest Job of
+  CronJob `forgejo-puller`). It then compares the seed's trees with Forgejo's;
+  any difference stops it with exit 2 unless `--accept-diff`. A `test`-role
+  cluster has its Forgejo filled first, by a verbatim push of the seed's trees.
+  Then it repoints, hard-refreshes and waits for Synced and Healthy.
+- **`--rollback`**: repoints at the seed. It compares the same way
+  (`--accept-diff`); `--refresh-seed` first pushes Forgejo's `main` into the
+  seed. With Forgejo unreadable it can only compare the seed snapshots'
+  `Source-Commit:` trailers with what the puller recorded, so it requires
+  `--accept-unverified` (and refuses `--refresh-seed`).
+- **`--retire-seed`**: removes the seed Gitea. It refuses until the Service has
+  read Forgejo for three days (72h; `--force` overrides only that duration) and
+  re-checks Forgejo's preconditions. A prod cluster's seed stays through
+  Phase 4's restore drills: the script refuses there, `--force` or not.
+
 ## Diagrams
 
 ### Bootstrap sequence (L2–L4)
