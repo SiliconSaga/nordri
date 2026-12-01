@@ -318,6 +318,16 @@ checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
   re-checks Forgejo's preconditions. A prod cluster's seed stays through
   Phase 4's restore drills: the script refuses there, `--force` or not.
 
+All three modes read the seed and Forgejo through port-forwards the run itself
+opens: a listener already on 3000 or 3001 is refused, since it could be another
+cluster's server. One run holds a cluster at a time, through the ConfigMap
+`gitops/graduate-lock` (taken at the start, removed at exit), so a rollback
+cannot repoint the Service while a retirement is between its checks and the
+uninstall; a run killed outright leaves the ConfigMap behind, to delete by hand.
+With Forgejo unreadable, a seed snapshot that cannot be read either refuses the
+rollback: `--accept-unverified` covers an unverified comparison, not an
+unreadable destination.
+
 ## Diagrams
 
 ### Bootstrap sequence (L2–L4)

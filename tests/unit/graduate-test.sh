@@ -26,7 +26,7 @@ stub lib/gitea.sh 'gitea_curl_auth_file() { local d; d=$(mktemp -d); printf "use
 stub lib/hydrate.sh 'hydrate_claim_repos() { echo "CALL hydrate_claim_repos $1" >> "$LOG"; [[ -z "${STUB_CLAIM_FAIL:-}" ]] || { echo "claim unreadable" >&2; return 1; }; printf "nordri a/nordri\nmimir a/mimir\nheimdall a/heimdall\n"; }'
 stub lib/identity.sh 'identity_live_value() { case "$1" in cluster) printf "%s" "${STUB_LIVE_CLUSTER-c1}" ;; role) printf "%s" "${STUB_ROLE-lab}" ;; maturity) printf "%s" "${STUB_MATURITY-durable}" ;; environment) printf "%s" "${STUB_ENV-homelab}" ;; esac; }'
 stub lib/kube-context.sh 'require_kube_context() { echo "CALL require_kube_context $*" >> "$LOG"; }'
-stub lib/gitops.sh 'GIT_SEED_SERVICE="gitea-http.gitea.svc.cluster.local"; GIT_FORGEJO_SERVICE="forgejo-http.forgejo.svc.cluster.local"
+stub lib/gitops.sh 'GITOPS_NAMESPACE=gitops; GIT_SEED_SERVICE="gitea-http.gitea.svc.cluster.local"; GIT_FORGEJO_SERVICE="forgejo-http.forgejo.svc.cluster.local"
 gitops_canonical_org() { printf "%s" "${1#realm-}"; }
 gitops_vendor_org() { printf "%s-vendor" "${1#realm-}"; }
 gitops_git_service_target() { printf "%s" "${STUB_TARGET-forgejo-http.forgejo.svc.cluster.local}"; }
@@ -37,14 +37,21 @@ argo_wait_operations_done() { echo "CALL argo_wait_operations_done $1" >> "$LOG"
 argo_wait_synced_healthy() { echo "CALL argo_wait_synced_healthy $1" >> "$LOG"; }'
 stub lib/seed-access.sh 'seed_access_server_family() { local v; v=$(curl -fsS --max-time 5 "$GITEA_PROBE_URL" | jq -r ".version // empty"); [[ -n "$v" ]] || return 1; if [[ "$v" == *+gitea-* ]]; then echo forgejo; else echo gitea; fi; }
 seed_access_open() { echo "CALL seed_access_open" >> "$LOG"; GITEA_USER=seeduser; GITEA_PASS=seedpw9; GITEA_HOST=localhost:3000; GITEA_SCHEME=http
-  GITEA_API_URL=http://localhost:3000; GITEA_GIT_BASE=http://seeduser:seedpw9@localhost:3000; }'
+  GITEA_API_URL=http://localhost:3000; GITEA_GIT_BASE=http://seeduser:seedpw9@localhost:3000
+  if [[ -n "${STUB_SEED_REUSED:-}" ]]; then echo "   Reusing existing gitea endpoint at localhost:3000."; return 0; fi
+  kubectl port-forward svc/gitea-http -n gitea 3000:3000 >/dev/null 2>&1 & PF_PID=$!
+  until [[ -e "$LOG.pf3000" || -e "$LOG.pf3000-dead" ]]; do :; done; [[ ! -e "$LOG.pf3000-dead" ]] || wait "$PF_PID"; return 0; }'
 
 # kubectl: every call is logged; the cluster's answers come from STUB_* variables.
 cat > "$work/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 echo "kubectl $*" >> "$LOG"
 case "$*" in
-  *port-forward*) [[ -z "${STUB_PF_DIES:-}" ]] || exit 1; exec tail -f /dev/null ;;
+  *port-forward*3001:3000*) [[ -z "${STUB_PF_DIES:-}" ]] || exit 1; exec tail -f /dev/null ;;
+  *port-forward*3000:3000*) [[ -z "${STUB_SEED_PF_DIES:-}" ]] || { : > "$LOG.pf3000-dead"; exit 1; }
+    # bash stays the child graduate.sh kills and waits for: an exec'd tail can miss a SIGTERM sent during the exec
+    trap 'kill $t 2>/dev/null; exit 0' TERM; tail -f /dev/null & t=$!; : > "$LOG.pf3000"; wait $t ;;
+  *"create configmap graduate-lock"*) [[ -z "${STUB_LOCK_HELD:-}" ]] || { echo 'Error from server (AlreadyExists): configmaps "graduate-lock" already exists' >&2; exit 1; }; exit 0 ;;
   *jsonpath={.data.username}*) printf '%s' "${STUB_FJ_USER-admin}" | base64; exit 0 ;;
   *jsonpath={.data.password}*) printf s3cr3tpw | base64; exit 0 ;;
   *forgejo-puller-state*)
@@ -127,7 +134,7 @@ jobs() { # $1 older succeeded, $2 newer succeeded (any value; "none" drops the n
 jobs 1 1 > "$work/jobs-ok.json"; jobs 1 0 > "$work/jobs-newest-failed.json"; jobs 0 none > "$work/jobs-none-ok.json"
 printf '{"items":[{"metadata":{"ownerReferences":[{"name":"other"}]},"status":{"startTime":"2026-12-01T10:00:00Z","succeeded":1}}]}' > "$work/jobs-nopuller.json"
 
-run() { : > "$LOG"; rm -f "$FJ_MARK"; bash "$work/nordri/scripts/graduate.sh" "$@" > "$OUT" 2>&1; rc=$?; }
+run() { : > "$LOG"; rm -f "$FJ_MARK" "$LOG.pf3000" "$LOG.pf3000-dead"; bash "$work/nordri/scripts/graduate.sh" "$@" > "$OUT" 2>&1; rc=$?; }
 line() { grep -n -m1 -- "$1" "$LOG" | cut -d: -f1; }
 logged() { grep -q -- "$1" "$LOG"; }
 said() { grep -q -- "$1" "$OUT"; }
@@ -169,6 +176,17 @@ STUB_REFRESH_FAIL=1 STUB_SAME_TREES=1 run $G
 check "a failed hard refresh stops the run before any wait (exit 1, no success line)" '[[ $rc -eq 1 ]] && ! logged "argo_wait_refresh_consumed" && ! logged "argo_wait_operations_done" && ! said "reads Forgejo"'
 STUB_PF_DIES=1 STUB_SAME_TREES=1 run $G
 check "the Forgejo port-forward exits (3001 held elsewhere): exit 1 naming the port-forward; no credential read, no repoint" '[[ $rc -eq 1 ]] && said "port-forward" && said "3001" && ! logged "jsonpath={.data.password}" && ! logged "gitops_ensure_git_service"'
+STUB_SEED_REUSED=1 STUB_SAME_TREES=1 run $G
+check "a listener already on 3000 is not reused (another cluster's seed?): exit 1 naming the port; nothing read from it, no repoint" '[[ $rc -eq 1 ]] && said "3000" && ! logged "fetch .*3000" && ! logged "gitops_ensure_git_service"'
+STUB_SEED_PF_DIES=1 STUB_SAME_TREES=1 run $G
+check "the seed port-forward exits (3000 taken in the gap): exit 1 naming the port, no repoint" '[[ $rc -eq 1 ]] && said "3000" && ! logged "gitops_ensure_git_service"'
+STUB_LOCK_HELD=1 STUB_SAME_TREES=1 run $G
+check "another run holds the lock: exit 1 naming the ConfigMap; no port-forward, no repoint" '[[ $rc -eq 1 ]] && said "graduate-lock" && ! logged "port-forward" && ! logged "gitops_ensure_git_service"'
+STUB_SAME_TREES=1 run $G
+l=$(line "create configmap graduate-lock -n gitops"); e=$(line "gitops_ensure_git_service"); u=$(line "delete configmap graduate-lock -n gitops")
+check "the lock (ConfigMap gitops/graduate-lock) is taken before the repoint and released after it" '[[ $rc -eq 0 && -n "$l" && -n "$e" && -n "$u" && $l -lt $e && $e -lt $u ]]'
+STUB_MATURITY=bootstrap run $G
+check "a refused run releases the lock too" '[[ $rc -eq 1 ]] && logged "create configmap graduate-lock" && logged "delete configmap graduate-lock"'
 STUB_ASKPASS_PROBE=1 run $G --accept-diff
 check "the askpass helper answers the seed password for :3000 and the Forgejo password for :3001" '[[ "$(cat "$ASKOUT")" == "$(printf "seedpw9\ns3cr3tpw\n")" ]]'
 STUB_FJ_TREE_FAIL=1 run $G --accept-diff
@@ -236,6 +254,8 @@ a=$(line "push .*localhost:3000"); b=$(line "ls-remote")
 check "--refresh-seed runs before the seed tag check (so it can fix a missing tag)" '[[ -n "$a" && -n "$b" && $a -lt $b ]] && logged "mirror-sync"'
 STUB_SAME_TREES=1 run $G --rollback --refresh-seed
 check "no credential in argv, the log or the output (rollback)" '! grep -q "s3cr3tpw\|seedpw9" "$LOG" "$OUT"'
+STUB_SEED_REUSED=1 STUB_SAME_TREES=1 run $G --rollback --refresh-seed
+check "--refresh-seed never writes to a listener this run did not open on 3000" '[[ $rc -eq 1 ]] && said "3000" && ! logged "push" && ! logged "gitops_ensure_git_service"'
 
 STUB_FJ_DOWN=1 run $G --rollback
 check "rollback with Forgejo down needs --accept-unverified (exit 2)" '[[ $rc -eq 2 ]] && said "UNVERIFIED" && said "accept-unverified" && ! logged "gitops_ensure_git_service"'
@@ -244,7 +264,9 @@ check "unverified report compares trailer with the recorded commit" '[[ $rc -eq 
 STUB_FJ_DOWN=1 STUB_TRAILER=zzz STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
 check "unverified report flags a different commit" 'said "DIFFERENT"'
 STUB_SEED_FETCH_FAIL=1 STUB_FJ_DOWN=1 STUB_STATE_MODE=file STUB_STATE_FILE="$work/state-ok.json" run $G --rollback
-check "unverified report: an unreadable seed snapshot says unreadable, not DIFFERENT" '[[ $rc -eq 2 ]] && said "unreadable" && ! said "DIFFERENT"'
+check "unverified report: an unreadable seed snapshot says unreadable, not DIFFERENT, and refuses (exit 1)" '[[ $rc -eq 1 ]] && said "unreadable" && ! said "DIFFERENT"'
+STUB_SEED_FETCH_FAIL=1 STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
+check "an unreadable seed snapshot refuses rollback even with --accept-unverified (the seed is the destination)" '[[ $rc -eq 1 ]] && said "unreadable" && ! logged "gitops_ensure_git_service"'
 STUB_FJ_DOWN=1 run $G --rollback --accept-unverified
 check "rollback, Forgejo down, --accept-unverified: repoints; absent state prints ?" '[[ $rc -eq 0 ]] && logged "gitops_ensure_git_service gitea-http" && said "cluster recorded ?"'
 STUB_FJ_DOWN=1 run $G --rollback --refresh-seed --accept-unverified
@@ -260,6 +282,10 @@ STUB_REPOINTED_AT=$new STUB_SAME_TREES=1 run $G --retire-seed --force
 check "--force passes the duration: helm uninstall and namespace delete" '[[ $rc -eq 0 ]] && logged "^helm uninstall gitea -n gitea" && logged "delete namespace gitea"'
 STUB_REPOINTED_AT=$old STUB_SAME_TREES=1 run $G --retire-seed
 check "retire after three days: retires" '[[ $rc -eq 0 ]] && logged "^helm uninstall"'
+h=$(line "^helm uninstall"); u=$(line "delete configmap graduate-lock")
+check "retire holds the lock through the uninstall" '[[ -n "$h" && -n "$u" && $h -lt $u ]]'
+STUB_LOCK_HELD=1 STUB_REPOINTED_AT=$old STUB_SAME_TREES=1 run $G --retire-seed
+check "retire while another run holds the lock (a rollback, say): exit 1, no uninstall" '[[ $rc -eq 1 ]] && said "graduate-lock" && ! logged "^helm"'
 STUB_ROLE=prod STUB_REPOINTED_AT=$old STUB_SAME_TREES=1 run $G --retire-seed --force
 check "prod: retirement refused even with --force" '[[ $rc -eq 1 ]] && said "prod" && ! logged "^helm"'
 STUB_REPOINTED_AT=$old STUB_MISSING_REPO=mimir run $G --retire-seed

@@ -9,6 +9,9 @@
 # the hard refresh, and (test role, or --refresh-seed) a verbatim push.
 # The repositories compared and pushed are the realm's Forgejo claim
 # (cluster/forgejo/claim.yaml), the same list the puller fills.
+# Both port-forwards are this run's own (a listener already on 3000 or 3001 is
+# refused: it could be another cluster's server), and one run holds the cluster
+# at a time (ConfigMap gitops/graduate-lock; a dead run's is deleted by hand).
 # Credentials never reach argv or output: curl reads a 0600 config (-K) and git
 # asks a GIT_ASKPASS helper that answers per server, so every URL carries the
 # user name only.
@@ -47,8 +50,21 @@ ORG="$(gitops_canonical_org "$REALM")"; VORG="$(gitops_vendor_org "$REALM")"
 # umask first: every file under $work (passwords, curl config, askpass) is private from creation.
 umask 077; work=$(mktemp -d) || exit 1
 # shellcheck disable=SC2329  # invoked by the EXIT trap below
-cleanup() { rm -rf "$work"; [[ -z "${FJ_AUTH:-}" ]] || rm -rf "$(dirname "$FJ_AUTH")"; [[ -z "${SEED_AUTH:-}" ]] || rm -rf "$(dirname "$SEED_AUTH")"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
+cleanup() { [[ -z "${LOCKED:-}" ]] || kubectl delete configmap "$LOCK" -n "$GITOPS_NAMESPACE" --ignore-not-found >/dev/null 2>&1; rm -rf "$work"; [[ -z "${FJ_AUTH:-}" ]] || rm -rf "$(dirname "$FJ_AUTH")"; [[ -z "${SEED_AUTH:-}" ]] || rm -rf "$(dirname "$SEED_AUTH")"; local p; for p in "${PF_PID:-}" "${PF_FJ:-}"; do [[ -n "$p" ]] || continue; kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done; }
 trap cleanup EXIT
+
+# One run at a time per cluster: graduate, rollback and retire all move or remove what the git Service
+# points at, so a rollback landing between retire's target check and its uninstall would leave the
+# Service on a seed that no longer exists. kubectl create is atomic: AlreadyExists means another run holds it.
+LOCK=graduate-lock
+lock_take() {
+  local err
+  err=$(kubectl create configmap "$LOCK" -n "$GITOPS_NAMESPACE" --from-literal=mode="$MODE" --from-literal=since="$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>&1 >/dev/null) && { LOCKED=1; return 0; }
+  if [[ "$err" == *AlreadyExists* ]]; then
+    echo "❌ another graduate.sh run holds $GITOPS_NAMESPACE/$LOCK (kubectl get configmap $LOCK -n $GITOPS_NAMESPACE -o yaml says its mode and start); wait for it, or delete that ConfigMap if the run is dead" >&2
+  else echo "❌ could not take the lock $GITOPS_NAMESPACE/$LOCK: ${err//$'\r'/}" >&2; fi
+  return 1
+}
 
 # git asks this helper for passwords; the prompt names the server, so each gets its own.
 git_auth_setup() {
@@ -59,7 +75,16 @@ git_auth_setup() {
   # git asks configured credential helpers before GIT_ASKPASS (and would store the answer): an empty value resets the list.
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
 }
-seed_open() { seed_access_open || return 1; SEED_BASE="$GITEA_SCHEME://$GITEA_USER@$GITEA_HOST"; git_auth_setup; }
+seed_open() { # port-forward the seed on 3000 ourselves; sets SEED_BASE; idempotent
+  [[ -z "${SEED_BASE:-}" ]] || return 0
+  seed_access_open || return 1
+  # seed_access_open reuses a listener already on 3000 after checking only its server family, and the
+  # forward it starts can lose the port in the gap before it binds: either way localhost:3000 could be
+  # another cluster's seed, and the comparisons (and --refresh-seed's push) would run against that one.
+  [[ "$GITEA_HOST" != localhost:3000 ]] || kill -0 "${PF_PID:-}" 2>/dev/null \
+    || { echo "❌ localhost:3000 was not opened by this run's port-forward (a listener was already there, or ours exited), so it may not be this cluster's seed; stop whatever holds the port and re-run" >&2; return 1; }
+  SEED_BASE="$GITEA_SCHEME://$GITEA_USER@$GITEA_HOST"; git_auth_setup
+}
 forgejo_open() { # port-forward forgejo-http on 3001; sets FJ_URL FJ_BASE FJ_AUTH; idempotent; every failure prints its own message
   [[ -z "${FJ_BASE:-}" ]] || return 0
   local user fam
@@ -155,14 +180,15 @@ refresh_seed() { # push Forgejo main verbatim into the seed, then ask its vendor
 }
 report_unverified() { # Forgejo unreadable: seed snapshot's Source-Commit trailer vs the commit the puller recorded
   echo "⚠ Forgejo cannot be read: comparing the seed snapshots' Source-Commit trailers with the revisions the cluster recorded (UNVERIFIED)"
-  local r d trailer rec
+  local r d trailer rec bad=0
   for r in "${REPOS[@]}"; do d="$work/s-$r"; git init -q "$d"
     if ! git -C "$d" fetch -q --depth 1 "$SEED_BASE/$ORG/$r.git" HEAD 2>/dev/null; then
-      printf '   %-18s seed snapshot unreadable\n' "$r"; continue; fi
+      printf '   %-18s seed snapshot unreadable\n' "$r"; bad=1; continue; fi
     trailer=$(git -C "$d" log -1 --format=%B FETCH_HEAD | sed -n 's/^Source-Commit: //p')
     rec=$(kubectl get configmap -n forgejo forgejo-puller-state -o jsonpath='{.data.state\.json}' 2>/dev/null | jq -r --arg n "$r" '.repos[$n].commit // ""' 2>/dev/null)
     printf '   %-18s seed snapshot from %s, cluster recorded %s %s\n' "$r" "${trailer:-?}" "${rec:-?}" "$([[ "$trailer" == "$rec" && -n "$rec" ]] && echo same || echo DIFFERENT)"
   done
+  [[ $bad -eq 0 ]] || { echo "❌ a seed snapshot is unreadable: rollback would point the cluster at a repository it cannot read (--accept-unverified does not cover this)" >&2; return 1; }
 }
 
 do_graduate() {
@@ -190,7 +216,7 @@ do_rollback() {
     echo "🔍 content: Forgejo main vs seed HEAD"
     check_content "$FJ_BASE" main "$SEED_BASE" HEAD "rollback would change what the cluster runs (or use --refresh-seed)" || return $?
   else
-    report_unverified
+    report_unverified || return 1
     [[ $ACCEPT_UNVERIFIED -eq 1 ]] || { echo "❌ unverified; re-run with --accept-unverified to repoint anyway" >&2; return 2; }
   fi
   repoint_and_wait "$GIT_SEED_SERVICE" || return 1
@@ -215,6 +241,7 @@ do_retire() {
   echo "✅ seed retired on $CLUSTER"
 }
 
+lock_take || exit 1
 case "$MODE" in
   graduate) do_graduate ;;
   rollback) do_rollback ;;
