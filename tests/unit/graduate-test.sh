@@ -31,7 +31,8 @@ gitops_canonical_org() { printf "%s" "${1#realm-}"; }
 gitops_vendor_org() { printf "%s-vendor" "${1#realm-}"; }
 gitops_git_service_target() { printf "%s" "${STUB_TARGET-forgejo-http.forgejo.svc.cluster.local}"; }
 gitops_ensure_git_service() { echo "CALL gitops_ensure_git_service $1" >> "$LOG"; }'
-stub lib/argo.sh 'argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all" >> "$LOG"; }
+stub lib/argo.sh 'argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all" >> "$LOG"; [[ -z "${STUB_REFRESH_FAIL:-}" ]]; }
+argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed" >> "$LOG"; }
 argo_wait_operations_done() { echo "CALL argo_wait_operations_done $1" >> "$LOG"; }
 argo_wait_synced_healthy() { echo "CALL argo_wait_synced_healthy $1" >> "$LOG"; }'
 stub lib/seed-access.sh 'seed_access_server_family() { local v; v=$(curl -fsS --max-time 5 "$GITEA_PROBE_URL" | jq -r ".version // empty"); [[ -n "$v" ]] || return 1; if [[ "$v" == *+gitea-* ]]; then echo forgejo; else echo gitea; fi; }
@@ -43,7 +44,7 @@ cat > "$work/bin/kubectl" <<'EOF'
 #!/usr/bin/env bash
 echo "kubectl $*" >> "$LOG"
 case "$*" in
-  *port-forward*) exit 0 ;;
+  *port-forward*) [[ -z "${STUB_PF_DIES:-}" ]] || exit 1; exec tail -f /dev/null ;;
   *jsonpath={.data.username}*) printf '%s' "${STUB_FJ_USER-admin}" | base64; exit 0 ;;
   *jsonpath={.data.password}*) printf s3cr3tpw | base64; exit 0 ;;
   *forgejo-puller-state*)
@@ -76,9 +77,10 @@ case "$cmd" in
   init) mkdir -p "${@: -1}" ;;
   clone) mkdir -p "${@: -1}" ;;
   fetch) url=${*: -2:1}; if [[ "$url" == *3001* && -n "${STUB_FJ_TREE_FAIL:-}" ]]; then exit 1; fi
-    if [[ "$url" == *3000* && -n "${STUB_SEED_FETCH_FAIL:-}" ]]; then exit 1; fi; echo "$url" > "$dir/url" ;;
-  rev-parse) url=$(cat "$dir/url"); repo=$(basename "$url" .git)
-    if [[ -n "${STUB_SAME_TREES:-}" ]]; then echo "tree-$repo-0000000000"; elif [[ "$url" == *3001* ]]; then echo "treeF-$repo-0000000000"; else echo "treeS-$repo-0000000000"; fi ;;
+    if [[ "$url" == *3000* && -n "${STUB_SEED_FETCH_FAIL:-}" ]]; then exit 1; fi; echo "$url" > "$dir/url"; echo "${*: -1}" > "$dir/ref" ;;
+  rev-parse) url=$(cat "$dir/url"); repo=$(basename "$url" .git); ref=$(cat "$dir/ref" 2>/dev/null)
+    if [[ -n "${STUB_FJ_HEAD_DIFFERS:-}" ]]; then { [[ "$url" == *3001* && "$ref" == HEAD ]] && echo "treeH-$repo-0000000000" || echo "tree-$repo-0000000000"; }
+    elif [[ -n "${STUB_SAME_TREES:-}" ]]; then echo "tree-$repo-0000000000"; elif [[ "$url" == *3001* ]]; then echo "treeF-$repo-0000000000"; else echo "treeS-$repo-0000000000"; fi ;;
   ls-remote) url=${*: -2:1}
     if [[ "$url" == *3001* && -n "${STUB_TAG_MISSING_FORGEJO:-}" ]]; then exit 2; fi
     if [[ "$url" != *3001* && -n "${STUB_TAG_MISSING_SEED:-}" ]]; then exit 2; fi ;;
@@ -159,8 +161,14 @@ run $G --accept-diff
 check "differing trees with --accept-diff: repoints" '[[ $rc -eq 0 ]] && logged "CALL gitops_ensure_git_service $FJ"'
 a=$(line "gitops_ensure_git_service"); b=$(line "argo_hard_refresh_all"); c=$(line "argo_wait_operations_done"); d=$(line "argo_wait_synced_healthy")
 check "repoint, then refresh, then both waits, in that order" '[[ -n "$a" && -n "$b" && -n "$c" && -n "$d" && $a -lt $b && $b -lt $c && $c -lt $d ]]'
+b2=$(line "argo_wait_refresh_consumed")
+check "the hard refresh is waited out (argo_wait_refresh_consumed) between the refresh and the status waits" '[[ -n "$b2" && $b -lt $b2 && $b2 -lt $c ]]'
 check "the Forgejo curl config comes from gitea_curl_auth_file with the admin user" 'logged "CALL gitea_curl_auth_file admin"'
 check "every git call resets credential helpers (GIT_CONFIG_*)" '[[ $(grep -c "^gitenv " "$LOG") -gt 0 && $(grep "^gitenv " "$LOG" | grep -vc "^gitenv credential.helper=$") -eq 0 ]]'
+STUB_REFRESH_FAIL=1 STUB_SAME_TREES=1 run $G
+check "a failed hard refresh stops the run before any wait (exit 1, no success line)" '[[ $rc -eq 1 ]] && ! logged "argo_wait_refresh_consumed" && ! logged "argo_wait_operations_done" && ! said "reads Forgejo"'
+STUB_PF_DIES=1 STUB_SAME_TREES=1 run $G
+check "the Forgejo port-forward exits (3001 held elsewhere): exit 1 naming the port-forward; no credential read, no repoint" '[[ $rc -eq 1 ]] && said "port-forward" && said "3001" && ! logged "jsonpath={.data.password}" && ! logged "gitops_ensure_git_service"'
 STUB_ASKPASS_PROBE=1 run $G --accept-diff
 check "the askpass helper answers the seed password for :3000 and the Forgejo password for :3001" '[[ "$(cat "$ASKOUT")" == "$(printf "seedpw9\ns3cr3tpw\n")" ]]'
 STUB_FJ_TREE_FAIL=1 run $G --accept-diff
@@ -206,6 +214,11 @@ STUB_SAME_TREES=1 run $G --rollback
 check "rollback, same content: repoints at the seed with no flag" '[[ $rc -eq 0 ]] && logged "gitops_ensure_git_service gitea-http.gitea.svc.cluster.local"'
 a=$(line "gitops_ensure_git_service"); b=$(line "argo_hard_refresh_all"); c=$(line "argo_wait_synced_healthy")
 check "rollback refreshes and waits after the repoint" '[[ $a -lt $b && $b -lt $c ]]'
+STUB_FJ_HEAD_DIFFERS=1 run $G --rollback
+check "rollback compares Forgejo main with the seed HEAD, not Forgejo HEAD: same content repoints with no flag" '[[ $rc -eq 0 ]] && logged "gitops_ensure_git_service gitea-http"'
+check "the rollback comparison fetches main from Forgejo and HEAD from the seed" 'grep -q "fetch .*3001.* main$" "$LOG" && grep -q "fetch .*3000.* HEAD$" "$LOG" && ! grep -q "fetch .*3001.* HEAD$" "$LOG"'
+STUB_FJ_HEAD_DIFFERS=1 run $G
+check "graduation compares the seed HEAD with Forgejo main" '[[ $rc -eq 0 ]] && grep -q "fetch .*3000.* HEAD$" "$LOG" && grep -q "fetch .*3001.* main$" "$LOG"'
 run $G --rollback
 check "rollback, differing content: exit 2 without --accept-diff" '[[ $rc -eq 2 ]] && ! logged "gitops_ensure_git_service"'
 run $G --rollback --accept-diff

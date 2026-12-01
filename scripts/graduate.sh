@@ -64,7 +64,9 @@ forgejo_open() { # port-forward forgejo-http on 3001; sets FJ_URL FJ_BASE FJ_AUT
   [[ -z "${FJ_BASE:-}" ]] || return 0
   local user fam
   kubectl port-forward svc/forgejo-http -n forgejo 3001:3000 >/dev/null 2>&1 & PF_FJ=$!
-  for _ in $(seq 1 30); do curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 && break; sleep 1; done
+  for _ in $(seq 1 30); do kill -0 "$PF_FJ" 2>/dev/null || break; curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 && break; sleep 1; done
+  # kubectl exits when 3001 is taken (another cluster's Forgejo, say); whatever holds the port would pass every check below.
+  kill -0 "$PF_FJ" 2>/dev/null || { echo "❌ the port-forward to forgejo-http exited, so localhost:3001 is not this cluster's Forgejo; stop whatever holds the port (another port-forward?) and re-run" >&2; return 1; }
   curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 || { echo "❌ Forgejo is not answering /api/healthz" >&2; return 1; }
   fam=$(GITEA_PROBE_URL=http://localhost:3001/api/v1/version seed_access_server_family)
   [[ "$fam" == forgejo ]] || { echo "❌ localhost:3001 does not answer as Forgejo (${fam:-version unreadable}); stop whatever holds the port" >&2; return 1; }
@@ -91,20 +93,20 @@ tags_resolve_on() { # $1 base url (user only, no password) → 0 when every pinn
 tree_sha() { # $1 url $2 ref → the tree sha of that commit, via a shallow fetch (nothing when unreadable)
   local d="$work/t-$RANDOM" out=""; git init -q "$d" && git -C "$d" fetch -q --depth 1 "$1" "$2" 2>/dev/null && out=$(git -C "$d" rev-parse "FETCH_HEAD^{tree}"); rm -rf "$d"; printf '%s' "$out"
 }
-content_diff() { # $1 from-base $2 to-base → 0 same, 1 some differ, 2 some unreadable (listed either way)
+content_diff() { # $1 from-base $2 from-ref $3 to-base $4 to-ref → 0 same, 1 some differ, 2 some unreadable (listed either way)
   local diff=0 unreadable=0 r a b
-  for r in "${REPOS[@]}"; do a=$(tree_sha "$1/$ORG/$r.git" HEAD); b=$(tree_sha "$2/$ORG/$r.git" main)
+  for r in "${REPOS[@]}"; do a=$(tree_sha "$1/$ORG/$r.git" "$2"); b=$(tree_sha "$3/$ORG/$r.git" "$4")
     if [[ -z "$a" || -z "$b" ]]; then echo "   $r: a tree is unreadable"; unreadable=1
     elif [[ "$a" != "$b" ]]; then echo "   $r: trees differ (${a:0:12} vs ${b:0:12})"; diff=1; fi
   done
   [[ $unreadable -eq 0 ]] || return 2; return $diff
 }
-check_content() { # $1 from $2 to $3 what-would-change → 0 go on; 1 unreadable; 2 differs and not accepted
-  content_diff "$1" "$2"
+check_content() { # $1 from-base $2 from-ref $3 to-base $4 to-ref $5 what-would-change → 0 go on; 1 unreadable; 2 differs and not accepted
+  content_diff "$1" "$2" "$3" "$4"
   case $? in
     0) return 0 ;;
     2) echo "❌ a repository could not be compared; nothing is guessed (--accept-diff does not cover this)" >&2; return 1 ;;
-    *) [[ $ACCEPT_DIFF -eq 1 ]] || { echo "❌ $3; re-run with --accept-diff" >&2; return 2; } ;;
+    *) [[ $ACCEPT_DIFF -eq 1 ]] || { echo "❌ $5; re-run with --accept-diff" >&2; return 2; } ;;
   esac
 }
 populate_test_forgejo() { # role test: push the seed's trees verbatim into Forgejo (same push update-embedded-git.sh --target forgejo makes)
@@ -140,7 +142,7 @@ preconditions() {
   if [[ "$ROLE" == prod ]]; then puller_ok || return 1; fi
   tags_resolve_on "$FJ_BASE" || { echo "❌ a pinned vendor tag does not resolve on Forgejo" >&2; return 1; }
 }
-repoint_and_wait() { gitops_ensure_git_service "$1" || return 1; argo_hard_refresh_all; argo_wait_operations_done 900 && argo_wait_synced_healthy 1200; }
+repoint_and_wait() { gitops_ensure_git_service "$1" || return 1; argo_hard_refresh_all || return 1; argo_wait_refresh_consumed && argo_wait_operations_done 900 && argo_wait_synced_healthy 1200; }
 refresh_seed() { # push Forgejo main verbatim into the seed, then ask its vendor mirrors to sync
   echo "📤 refreshing the seed from Forgejo main"; local r d code
   for r in "${REPOS[@]}"; do d="$work/r-$r"; git clone -q --branch main "$FJ_BASE/$ORG/$r.git" "$d" || return 1
@@ -170,7 +172,7 @@ do_graduate() {
   if [[ "$ROLE" == test ]]; then populate_test_forgejo || return 1; fi
   preconditions || return 1
   echo "🔍 content: seed HEAD vs Forgejo main"
-  check_content "$SEED_BASE" "$FJ_BASE" "the repoint would change what the cluster runs" || return $?
+  check_content "$SEED_BASE" HEAD "$FJ_BASE" main "the repoint would change what the cluster runs" || return $?
   repoint_and_wait "$GIT_FORGEJO_SERVICE" || return 1
   echo "✅ $CLUSTER reads Forgejo. The seed stays as the rollback target (≥3 days; prod: until Phase 4's drills)."
 }
@@ -186,7 +188,7 @@ do_rollback() {
   tags_resolve_on "$SEED_BASE" || { echo "❌ a pinned vendor tag does not resolve on the seed; rollback would leave that Application unable to sync" >&2; return 1; }
   if [[ $fj -eq 1 ]]; then
     echo "🔍 content: Forgejo main vs seed HEAD"
-    check_content "$FJ_BASE" "$SEED_BASE" "rollback would change what the cluster runs (or use --refresh-seed)" || return $?
+    check_content "$FJ_BASE" main "$SEED_BASE" HEAD "rollback would change what the cluster runs (or use --refresh-seed)" || return $?
   else
     report_unverified
     [[ $ACCEPT_UNVERIFIED -eq 1 ]] || { echo "❌ unverified; re-run with --accept-unverified to repoint anyway" >&2; return 2; }

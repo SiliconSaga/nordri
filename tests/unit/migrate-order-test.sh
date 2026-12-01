@@ -347,6 +347,11 @@ H_NID="$work/no-such-nidavellir" runh; rc=$?
 check "the nordri push itself succeeded" "grep -q \"'nordri' hydrated\" \"\$work/out\""
 check "an absent source checkout is fatal for migrate" "[[ $rc -ne 0 ]] && grep -q 'no-such-nidavellir' \"\$work/out\""
 check "no root Applications after an absent source" "! grep -q 'CALL gitops_apply_root_apps' \"\$work/out\""
+# The same under migrate.sh's own settings (no HYDRATE_CLONE_MISSING=0 here):
+# its HYDRATE_REQUIRE_SRC=1 alone must keep a GitHub clone from standing in.
+: > "$work/kube.log"; REALM_DIR="$work/realm" NIDAVELLIR_DIR="$work/no-such-nidavellir" MIMIR_DIR="$work/mimir" HEIMDALL_DIR="$work/heimdall" VENDOR_MIRRORS="" bash "$work/nordri/scripts/migrate.sh" realm-x homelab-prod > "$work/out" 2>&1; rc=$?
+check "an absent source checkout is fatal for migrate by default too, with no GitHub stand-in" "[[ $rc -ne 0 ]] && grep -q 'no-such-nidavellir' \"\$work/out\" && ! grep -q 'snapshotting GitHub' \"\$work/out\""
+check "no root Applications after an absent source (migrate defaults)" "! grep -q 'CALL gitops_apply_root_apps' \"\$work/out\""
 
 # Usage
 run realm-x; rc=$?
