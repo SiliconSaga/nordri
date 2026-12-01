@@ -66,6 +66,15 @@ cluster, it refuses, and the answer is to re-bootstrap.
   A live stamp is kept on re-apply, so a device is never renamed under a running
   cluster.
 
+**`tlsDomains`.** Comma-separated apex domains whose wildcards the environment's
+certificate must cover beyond `domain` (gke: `cmdbee.org,terasology.org`). It
+reaches the cluster Secret as the annotation `nordri.siliconsaga.org/tls-domains`
+(and the EnvironmentConfig as `tlsDomains`); `domain` rides along as
+`nordri.siliconsaga.org/domain`, so nidavellir's vegvisir patch can name the
+certificate from the identity alone: the apex `domain` plus `*.<d>` for each
+entry. Wildcard-only: an entry is a lowercase name with a dot and no `*.`,
+spaces around the commas are dropped, and a stray comma is refused.
+
 **Graduation** is "edit the realm file, merge, `identity.sh apply`" — for example
 raising `maturity` from `bootstrap` to `durable`. The apply prints a diff of resolved
 versus live before writing.
@@ -75,7 +84,7 @@ versus live before writing.
 | Projection | Holds | Read by |
 |---|---|---|
 | `EnvironmentConfig/cluster-identity` (Crossplane) | the identity's non-empty values as `data:` | compositions, via `function-environment-configs` |
-| ArgoCD cluster Secret `argo/in-cluster` | labels `nordri.siliconsaga.org/{cluster,environment,role,tailnet}`; annotations `nordri.siliconsaga.org/{tailnet-node,gcp-project,maturity}` | ApplicationSets, via the cluster generator |
+| ArgoCD cluster Secret `argo/in-cluster` | labels `nordri.siliconsaga.org/{cluster,environment,role,tailnet}`; annotations `nordri.siliconsaga.org/{tailnet-node,gcp-project,maturity,domain,tls-domains}` | ApplicationSets, via the cluster generator |
 
 Nordri's two ApplicationSets read the Secret: `layer4-fundamentals` picks
 `platform/fundamentals/overlays/<environment>`, and `velero` generates only where the

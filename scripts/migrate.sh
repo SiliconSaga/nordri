@@ -28,7 +28,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 REALM="${1:-}"; CLUSTER="${2:-}"
 [[ -n "$REALM" && -n "$CLUSTER" ]] || { echo "Usage: scripts/migrate.sh <realm> <cluster>"; exit 1; }
 REALM_DIR="${REALM_DIR:-$(dirname "$(dirname "$SCRIPT_DIR")")/realms/$REALM}"
-NIDAVELLIR_DIR="${NIDAVELLIR_DIR:-$(dirname "$SCRIPT_DIR")/nidavellir}"; MIMIR_DIR="${MIMIR_DIR:-$(dirname "$SCRIPT_DIR")/mimir}"; HEIMDALL_DIR="${HEIMDALL_DIR:-$(dirname "$SCRIPT_DIR")/heimdall}"
 VENDOR_MIRRORS="${VENDOR_MIRRORS:-keycloak-k8s-resources}"; HYDRATE_AUTO_INIT=true; HYDRATE_COMMITTER="Nordri Migrate"
 # A missing checkout would leave its Applications on an empty repo: fatal here.
 HYDRATE_REQUIRE_SRC=1
@@ -233,12 +232,8 @@ gitops_ensure_git_service || exit 1
 
 echo "5/8 hydrate the change into the new orgs"
 if [[ "${MIGRATE_SKIP_HYDRATE:-0}" == "1" ]]; then echo "   hydrate skipped (MIGRATE_SKIP_HYDRATE); every other step still runs"; else
-hydrate_working_tree_repo "$SCRIPT_DIR" "$GITOPS_ORG" nordri "Migration of nordri" || exit 1
-hydrate_working_tree_repo "$NIDAVELLIR_DIR" "$GITOPS_ORG" nidavellir "Migration of nidavellir" || exit 1
-hydrate_working_tree_repo "$MIMIR_DIR" "$GITOPS_ORG" mimir "Migration of mimir" || exit 1
-hydrate_working_tree_repo "$HEIMDALL_DIR" "$GITOPS_ORG" heimdall "Migration of heimdall" || exit 1
+hydrate_realm_repos "$REALM_DIR" "$REALM" "$GITOPS_ORG" "Migration" || exit 1
 hydrate_vendor_mirrors "$GITOPS_VENDOR_ORG" "$VENDOR_MIRRORS" || exit 1
-hydrate_working_tree_repo "$REALM_DIR" "$GITOPS_ORG" "$REALM" "Migration of $REALM" || exit 1
 fi
 
 echo "6/8 root Applications at the stable address; hard refresh; wait for operations"

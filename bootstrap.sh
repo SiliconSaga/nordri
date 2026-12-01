@@ -63,9 +63,12 @@ set -e
 #   VENDOR_MIRRORS  Space-separated vendor component dirs to mirror (real
 #               history + tags) into the seed. Default: keycloak-k8s-resources.
 #
-#   NIDAVELLIR_DIR / MIMIR_DIR / HEIMDALL_DIR
-#               Absolute path to each sibling component's checkout. Defaults
-#               to ../<name> relative to this script.
+#   <NAME>_DIR  Absolute path to a sibling component's checkout (NIDAVELLIR_DIR,
+#               MIMIR_DIR, XENFORO_K8S_DIR ...). Defaults to ../<name> relative
+#               to this script. Which repositories are hydrated is the realm's
+#               cluster/forgejo/claim.yaml list; one with no checkout here is
+#               snapshotted shallow from its GitHub upstream
+#               (HYDRATE_CLONE_MISSING=0 turns that off).
 #
 #   OPENBAO_AUTO_INIT  Set to 1 to let Layer 5b init and unseal OpenBao on gke
 #               too, parking the shares in-cluster. Default: homelab only —
@@ -119,17 +122,9 @@ if [[ "$GITEA_HOST" == "localhost:3000" && "$GITEA_SCHEME" != "http" ]]; then
     echo "⚠️  Ignoring GITEA_SCHEME=$GITEA_SCHEME with default localhost:3000 — the port-forwarded gitea-http service is HTTP-only. Forcing http."
     GITEA_SCHEME="http"
 fi
-GITEA_REPO_NAME="nordri"
-NIDAVELLIR_GITEA_REPO="nidavellir"
-MIMIR_GITEA_REPO="mimir"
-HEIMDALL_GITEA_REPO="heimdall"
 # Where the Gitea admin credentials live in-cluster.
 GITEA_CREDENTIALS_NAMESPACE="gitea"
 GITEA_CREDENTIALS_SECRET="gitea-admin-credentials"
-# Sibling directories expected alongside this repo. Override with env vars.
-NIDAVELLIR_DIR="${NIDAVELLIR_DIR:-$(dirname "$SCRIPT_DIR")/nidavellir}"
-MIMIR_DIR="${MIMIR_DIR:-$(dirname "$SCRIPT_DIR")/mimir}"
-HEIMDALL_DIR="${HEIMDALL_DIR:-$(dirname "$SCRIPT_DIR")/heimdall}"
 # Fresh-cluster bootstrap: repos are created with auto_init so ArgoCD can
 # resolve HEAD. The working-tree hydration helper reads this.
 HYDRATE_AUTO_INIT=true
@@ -449,25 +444,18 @@ gitops_ensure_org "$GITOPS_ORG" || exit 1
 gitops_ensure_org "$GITOPS_VENDOR_ORG" || exit 1
 gitops_ensure_git_service || exit 1
 
-# nordri itself: the platform/ tree and root-app.yaml, verbatim. No overlay
-# sed, no project stamp, no envs/ — every per-cluster value is in the identity.
-hydrate_working_tree_repo "$SCRIPT_DIR" "$GITOPS_ORG" "$GITEA_REPO_NAME" "Hydration of nordri"
-
-# Nidavellir (Vegvísir, the Gateway + TLS), Mimir (data service operators + XRDs,
-# sync-wave 6) and Heimdall (observability, sync-wave 10): ArgoCD pulls each from
-# the seed during bootstrap.
-hydrate_working_tree_repo "$NIDAVELLIR_DIR" "$GITOPS_ORG" "$NIDAVELLIR_GITEA_REPO" "Hydration of nidavellir"
-hydrate_working_tree_repo "$MIMIR_DIR" "$GITOPS_ORG" "$MIMIR_GITEA_REPO" "Hydration of mimir"
-hydrate_working_tree_repo "$HEIMDALL_DIR" "$GITOPS_ORG" "$HEIMDALL_GITEA_REPO" "Hydration of heimdall"
+# Every repository the realm's Forgejo claim declares (cluster/forgejo/claim.yaml):
+# nordri's own platform/ tree and root-app.yaml, the sibling component checkouts
+# (Vegvísir, Mimir, Heimdall ...), the realm itself — each verbatim, no overlay
+# sed, no project stamp, no envs/; every per-cluster value is in the identity. A
+# repository with no checkout here is snapshotted from GitHub (lib/hydrate.sh).
+# ArgoCD pulls each from the seed during bootstrap.
+hydrate_realm_repos "$REALM_DIR" "$REALM" "$GITOPS_ORG" "Hydration"
 
 # Vendor mirrors: push real history + tags so in-cluster apps can pin exact
 # upstream refs (e.g. keycloak-operator pins tag 26.6.3). Also run day-2 by
 # update-embedded-git.sh; running it here makes a fresh bootstrap reproducible.
 hydrate_vendor_mirrors "$GITOPS_VENDOR_ORG" "$VENDOR_MIRRORS"
-
-# The whole realm checkout, so the seed's realm repository has the same shape
-# as Forgejo's mirror and the realm root Application reads path cluster.
-hydrate_working_tree_repo "$REALM_DIR" "$GITOPS_ORG" "$REALM" "Hydration of $REALM"
 
 echo "✅ Seed Gitea hydrated."
 

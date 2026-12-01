@@ -17,7 +17,7 @@ check() { if eval "$2"; then echo "ok - $1"; else echo "NOT OK - $1"; fails=$((f
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/realm/clusters" "$work/bin"
-printf 'environment: homelab\nrole: prod\nmaturity: durable\n' > "$work/realm/clusters/homelab-prod.yaml"
+printf 'environment: homelab\nrole: prod\nmaturity: durable\ntlsDomains: example.org,example.net\n' > "$work/realm/clusters/homelab-prod.yaml"
 export STUB_LOG="$work/calls" STUB_LIVE_CLUSTER="" STUB_EC_PRESENT="" STUB_EC_LABEL="" STUB_EC_TID="" STUB_APP=""
 # STUB_APP: "absent", or the status.resources entry for the EnvironmentConfig:
 # "none" (not listed), "wanted" (listed), "prune" (listed, requiresPruning).
@@ -81,6 +81,8 @@ check "cluster Secret has the environment label, as a string" "grep -q 'nordri.s
 check "cluster Secret has the role label, as a string" "grep -q 'nordri.siliconsaga.org/role: \"prod\"' \"\$STUB_LOG.applied\""
 check "prod has a tailnet node, so tailnet=true" "grep -q 'nordri.siliconsaga.org/tailnet: \"true\"' \"\$STUB_LOG.applied\""
 check "tailnet-node annotation" "grep -q 'nordri.siliconsaga.org/tailnet-node: \"\\?homelab-prod\"\\?' \"\$STUB_LOG.applied\""
+check "tls-domains annotation carries the comma-separated list" "grep -q 'nordri.siliconsaga.org/tls-domains: \"example.org,example.net\"' \"\$STUB_LOG.applied\""
+check "domain annotation carries the identity's domain" "grep -q 'nordri.siliconsaga.org/domain: \"homelab.local\"' \"\$STUB_LOG.applied\""
 check "in-cluster server" "grep -q 'server: https://kubernetes.default.svc' \"\$STUB_LOG.applied\""
 check "EnvironmentConfig written" "written"
 check "a written EC carries Prune=false" "grep -q 'argocd.argoproj.io/sync-options: \"\\?Prune=false\"\\?' \"\$STUB_LOG.applied\""

@@ -155,3 +155,72 @@ hydrate_vendor_mirrors() {
         fi
     done
 }
+
+# The repositories the realm declares for its Forgejo: the `repos:` list of
+# cluster/forgejo/claim.yaml, `- {name: <repo>, github: <owner>/<repo>}` per
+# line. Prints "<name> <github>" per line, in claim order. The seed carries the
+# same list the puller fills, so a repository is added in one place (the realm)
+# and no script names one. Read with bash alone (the readers have no yq): the
+# entries are flow mappings, and a list line of any other shape is refused
+# rather than guessed at.
+hydrate_claim_repos() { # $1 realm_dir
+    local claim="$1/cluster/forgejo/claim.yaml" line in=0 n=0 indent base=0 re
+    re='^[[:space:]]*-[[:space:]]*\{[[:space:]]*name:[[:space:]]*([A-Za-z0-9._-]+)[[:space:]]*,[[:space:]]*github:[[:space:]]*([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)[[:space:]]*\}[[:space:]]*(#.*)?$'
+    [[ -f "$claim" ]] || { echo "❌ no Forgejo claim at $claim: that is the realm's repository list" >&2; return 1; }
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%$'\r'}"
+        [[ -z "${line// }" || "${line#"${line%%[![:space:]]*}"}" == \#* ]] && continue
+        indent="${line%%[![:space:]]*}"; indent=${#indent}
+        if [[ $in -eq 0 ]]; then
+            if [[ "$line" =~ ^[[:space:]]*repos:[[:space:]]*(#.*)?$ ]]; then in=1; base=$indent; fi
+            continue
+        fi
+        [[ $indent -gt $base ]] || break
+        if [[ "$line" =~ $re ]]; then
+            printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; n=$((n+1))
+        else
+            echo "❌ $claim: unreadable repos entry: ${line#"${line%%[![:space:]]*}"} (expected '- {name: <repo>, github: <owner>/<repo>}')" >&2; return 1
+        fi
+    done < "$claim"
+    [[ $n -gt 0 ]] || { echo "❌ $claim declares no repos" >&2; return 1; }
+}
+
+# Where a claim repository's checkout is: the realm's own repository is the
+# realm checkout, nordri is this checkout, any other is <NAME>_DIR (the name
+# upper-cased, '-' as '_': NIDAVELLIR_DIR, XENFORO_K8S_DIR) or else the sibling
+# directory next to nordri (the workspace's components/<name>); a name that makes
+# no valid variable name (a dot, say) only has the sibling.
+hydrate_source_dir() { # $1 name $2 realm $3 realm_dir
+    local name="$1" var
+    if [[ "$name" == "$2" ]]; then printf '%s' "$3"; return 0; fi
+    if [[ "$name" == nordri ]]; then printf '%s' "$SCRIPT_DIR"; return 0; fi
+    var="$(printf '%s' "$name" | tr 'a-z-' 'A-Z_')_DIR"
+    if [[ "$var" =~ ^[A-Z_][A-Z0-9_]*$ && -n "${!var:-}" ]]; then printf '%s' "${!var}"; return 0; fi
+    printf '%s' "$(dirname "$SCRIPT_DIR")/$name"
+}
+
+# Hydrate every repository the realm's claim declares into <owner>, in claim
+# order, each from its checkout (hydrate_source_dir). A repository with no
+# checkout here is snapshotted from its GitHub upstream's default branch by a
+# shallow clone — what the puller would carry — announced as such;
+# HYDRATE_CLONE_MISSING=0 turns the stand-in off, back to
+# hydrate_working_tree_repo's absent-source rule (warn-and-skip, or fatal under
+# HYDRATE_REQUIRE_SRC=1). Stops at the first failure. The loop reads the list
+# on fd 9 so a hydrate's git never eats the next entry.
+hydrate_realm_repos() { # $1 realm_dir $2 realm $3 owner $4 verb ("Hydration", "Update", "Migration")
+    local realm_dir="$1" realm="$2" owner="$3" verb="$4" list name github src tmp
+    list="$(hydrate_claim_repos "$realm_dir")" || return 1
+    while read -r -u 9 name github; do
+        [[ -n "$name" ]] || continue
+        src="$(hydrate_source_dir "$name" "$realm" "$realm_dir")"
+        if [[ ! -d "$src" && "${HYDRATE_CLONE_MISSING:-1}" != "0" ]]; then
+            echo "⚠️  no checkout of $name at $src: snapshotting GitHub $github (its default branch) instead"
+            tmp="$(mktemp -d)" || return 1
+            TEMP_DIRS+=("$tmp")
+            GIT_TERMINAL_PROMPT=0 git clone -q --depth 1 "https://github.com/$github.git" "$tmp" \
+                || { echo "❌ could not clone $github to stand in for $name (no checkout at $src either)" >&2; return 1; }
+            src="$tmp"
+        fi
+        hydrate_working_tree_repo "$src" "$owner" "$name" "$verb of $name" || return 1
+    done 9<<< "$list"
+}
