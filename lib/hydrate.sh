@@ -203,7 +203,9 @@ hydrate_source_dir() { # $1 name $2 realm $3 realm_dir
 # order, each from its checkout (hydrate_source_dir). A repository with no
 # checkout here is snapshotted from its GitHub upstream's default branch by a
 # shallow clone — what the puller would carry — announced as such;
-# HYDRATE_CLONE_MISSING=0 turns the stand-in off, back to
+# HYDRATE_CLONE_MISSING=0 turns the stand-in off, and HYDRATE_REQUIRE_SRC=1
+# (migrate.sh) never takes one (a migration pushes what this machine runs,
+# nothing fetched in its place): both go back to
 # hydrate_working_tree_repo's absent-source rule (warn-and-skip, or fatal under
 # HYDRATE_REQUIRE_SRC=1). Stops at the first failure. The loop reads the list
 # on fd 9 so a hydrate's git never eats the next entry.
@@ -213,7 +215,7 @@ hydrate_realm_repos() { # $1 realm_dir $2 realm $3 owner $4 verb ("Hydration", "
     while read -r -u 9 name github; do
         [[ -n "$name" ]] || continue
         src="$(hydrate_source_dir "$name" "$realm" "$realm_dir")"
-        if [[ ! -d "$src" && "${HYDRATE_CLONE_MISSING:-1}" != "0" ]]; then
+        if [[ ! -d "$src" && "${HYDRATE_CLONE_MISSING:-1}" != "0" && "${HYDRATE_REQUIRE_SRC:-0}" != "1" ]]; then
             echo "⚠️  no checkout of $name at $src: snapshotting GitHub $github (its default branch) instead"
             tmp="$(mktemp -d)" || return 1
             TEMP_DIRS+=("$tmp")

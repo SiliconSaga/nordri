@@ -209,9 +209,9 @@ To push local changes to Gitea without reinstalling anything:
 ./update-embedded-git.sh <realm> [--target forgejo|seed]
 ```
 
-This re-hydrates every repository the realm's Forgejo claim lists (nordri, nidavellir, mimir, heimdall, the realm, and any the realm adds) plus the vendor mirrors, and triggers an ArgoCD sync. A claimed repository with no checkout on this machine is snapshotted shallow from its GitHub upstream's default branch instead, announced as such; `HYDRATE_CLONE_MISSING=0` turns that stand-in off, and the repository is then skipped with a warning while the run still reaches the ArgoCD sync and reports completion (`HYDRATE_REQUIRE_SRC=1` makes the skip fatal). The target defaults to whatever the `gitops/git` Service points at; `--target forgejo` pushes to the cluster's Forgejo instead and is refused on every `prod` cluster (a graduated one's Forgejo is written only by its puller) and leaves the vendor mirrors to Forgejo's own read-only pull mirrors; `--target seed` pushes to the seed Gitea even on a graduated cluster, where the Service points at Forgejo (this is what `scripts/reseed-gitea.sh` prints, so the reinstalled seed is the one that gets filled).
+This re-hydrates every repository the realm's Forgejo claim lists (nordri, nidavellir, mimir, heimdall, the realm, and any the realm adds) plus the vendor mirrors, and triggers an ArgoCD sync. A claimed repository with no checkout on this machine is snapshotted shallow from its GitHub upstream's default branch instead, announced as such; `HYDRATE_CLONE_MISSING=0` turns that stand-in off, and the repository is then skipped with a warning while the run still reaches the ArgoCD sync and reports completion (`HYDRATE_REQUIRE_SRC=1`, which `scripts/migrate.sh` sets, takes no stand-in and makes the absence fatal). The target defaults to whatever the `gitops/git` Service points at; `--target forgejo` pushes to the cluster's Forgejo instead and is refused on every `prod` cluster (a graduated one's Forgejo is written only by its puller) and leaves the vendor mirrors to Forgejo's own read-only pull mirrors; `--target seed` pushes to the seed Gitea even on a graduated cluster, where the Service points at Forgejo (this is what `scripts/reseed-gitea.sh` prints, so the reinstalled seed is the one that gets filled).
 
-**Hydration pushes your local working tree, not GitHub.** Each repo goes up as a forced orphan snapshot of the local checkout, so hydrating from a machine that lacks a change deletes that change from the cluster with no error (an Alertmanager routing change was once rolled back this way). Before hydrating, check that the clone is at or ahead of what's running. A claimed repository you have no checkout of goes up from GitHub's default branch instead (unless `HYDRATE_CLONE_MISSING=0`), so compare that branch with what the cluster runs for it, the same way. Treat uncommitted live cluster config as scheduled for deletion: a hand-set `maturity` in cluster-identity gets regressed by the next full hydrate and tears down Forgejo, so commit identity changes first. A GitHub push alone never reaches the cluster.
+**Hydration pushes your local working tree, not GitHub.** Each repo goes up as a forced orphan snapshot of the local checkout, so hydrating from a machine that lacks a change deletes that change from the cluster with no error (an Alertmanager routing change was once rolled back this way). Before hydrating, check that the clone is at or ahead of what's running. A claimed repository you have no checkout of goes up from GitHub's default branch instead (unless `HYDRATE_CLONE_MISSING=0`; `scripts/migrate.sh` never does this), so compare that branch with what the cluster runs for it, the same way. Treat uncommitted live cluster config as scheduled for deletion: a hand-set `maturity` in cluster-identity gets regressed by the next full hydrate and tears down Forgejo, so commit identity changes first. A GitHub push alone never reaches the cluster.
 
 **Vendor mirrors carry real history and tags.** `hydrate_vendor_mirrors` (`lib/hydrate.sh`, called by both scripts) pushes each mirror's branches and tags, which is what lets `keycloak-operator` pin `targetRevision: "26.6.3"`. A mirror missing locally only warns ("Run 'ws clone …'"), so a fresh machine needs `ws clone keycloak-k8s-resources` first or the pin never resolves.
 
@@ -289,6 +289,44 @@ preserves the existing admin user on upgrade. The supported flow:
 
 This is a temporary state — the longer-term plan is to drive Gitea
 credentials through OpenBAO once it ships in Nidavellir.
+
+## Graduation
+
+A cluster reads its Git through the stable Service `gitops/git`, which
+bootstrap points at the seed Gitea. `scripts/graduate.sh <realm> <cluster>`
+repoints it at the cluster's Forgejo (it follows kubectl's current context and
+refuses when the live identity names another cluster). The repositories it
+checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
+
+- **Graduate** (default): needs maturity `durable` or `full`, a healthy Forgejo with
+  `main` on every claimed repository, every vendor mirror and every vendor tag
+  the Applications pin, and, on a `prod` cluster, a successful puller run
+  (the `forgejo-puller-state` ConfigMap, or until it exists the newest Job of
+  CronJob `forgejo-puller`). It then compares the seed's trees with Forgejo's;
+  any difference stops it with exit 2 unless `--accept-diff`. A `test`-role
+  cluster has its Forgejo filled first, by a verbatim push of the seed's trees
+  (so an empty Forgejo can pass), which means a refusal from the vendor-mirror,
+  tag or puller checks can come after Forgejo was written.
+  Then it repoints, hard-refreshes and waits for Synced and Healthy.
+- **`--rollback`**: repoints at the seed. It compares the same way
+  (`--accept-diff`); `--refresh-seed` first pushes Forgejo's `main` into the
+  seed. With Forgejo unreadable it can only compare the seed snapshots'
+  `Source-Commit:` trailers with what the puller recorded, so it requires
+  `--accept-unverified` (and refuses `--refresh-seed`).
+- **`--retire-seed`**: removes the seed Gitea. It refuses until the Service has
+  read Forgejo for three days (72h; `--force` overrides only that duration) and
+  re-checks Forgejo's preconditions. A prod cluster's seed stays through
+  Phase 4's restore drills: the script refuses there, `--force` or not.
+
+All three modes read the seed and Forgejo through port-forwards the run itself
+opens: a listener already on 3000 or 3001 is refused, since it could be another
+cluster's server. One run holds a cluster at a time, through the ConfigMap
+`gitops/graduate-lock` (taken at the start, removed at exit), so a rollback
+cannot repoint the Service while a retirement is between its checks and the
+uninstall; a run killed outright leaves the ConfigMap behind, to delete by hand.
+With Forgejo unreadable, a seed snapshot that cannot be read either refuses the
+rollback: `--accept-unverified` covers an unverified comparison, not an
+unreadable destination.
 
 ## Diagrams
 

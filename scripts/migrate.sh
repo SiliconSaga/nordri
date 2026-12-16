@@ -29,7 +29,8 @@ REALM="${1:-}"; CLUSTER="${2:-}"
 [[ -n "$REALM" && -n "$CLUSTER" ]] || { echo "Usage: scripts/migrate.sh <realm> <cluster>"; exit 1; }
 REALM_DIR="${REALM_DIR:-$(dirname "$(dirname "$SCRIPT_DIR")")/realms/$REALM}"
 VENDOR_MIRRORS="${VENDOR_MIRRORS:-keycloak-k8s-resources}"; HYDRATE_AUTO_INIT=true; HYDRATE_COMMITTER="Nordri Migrate"
-# A missing checkout would leave its Applications on an empty repo: fatal here.
+# A missing checkout would leave its Applications on an empty repo: fatal here,
+# and lib/hydrate.sh takes no GitHub stand-in under this setting.
 HYDRATE_REQUIRE_SRC=1
 TARGET_SERVER=seed
 TEMP_DIRS=()

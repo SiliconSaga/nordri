@@ -107,6 +107,11 @@ unset STUB_CLONE_FAIL
 HYDRATE_CLONE_MISSING=0 run; rc=$?
 check "with cloning off, nothing is cloned" "! grep -q '^clone' \"\$STUB_GIT_LOG\""
 check "with cloning off, the absent sibling path is passed through" "grep -q \"CALL hydrate_working_tree_repo \$work/components/xenforo-k8s x xenforo-k8s Update of xenforo-k8s\" \"\$work/out\""
+# HYDRATE_REQUIRE_SRC=1 (migrate.sh): no stand-in either; the absent path reaches
+# hydrate_working_tree_repo, where that setting makes it fatal.
+HYDRATE_REQUIRE_SRC=1 run; rc=$?
+check "under HYDRATE_REQUIRE_SRC=1 nothing is cloned" "! grep -q '^clone' \"\$STUB_GIT_LOG\""
+check "under HYDRATE_REQUIRE_SRC=1 the absent sibling path is passed through" "grep -q \"CALL hydrate_working_tree_repo \$work/components/xenforo-k8s x xenforo-k8s Update of xenforo-k8s\" \"\$work/out\""
 # A failing hydrate stops the loop.
 STUB_FAIL_HYDRATE=nidavellir run; rc=$?
 check "a failing hydrate stops the loop" "[[ $rc -eq 1 && \$(grep -c 'CALL hydrate_working_tree_repo' \"\$work/out\") -eq 2 ]]"

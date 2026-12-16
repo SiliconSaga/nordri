@@ -13,4 +13,18 @@ check "probe url built" "[ \"\$GITEA_PROBE_URL\" = 'http://localhost:3000/api/v1
 check "git base percent-encodes creds" "printf '%s' \"\$GITEA_GIT_BASE\" | grep -q 'nordri-admin:p%40ss%3A%2Fw%23rd@localhost:3000'"
 check "push base plus org, as hydrate_push_tree composes it" "[ \"\$GITEA_GIT_BASE/siliconsaga/nordri.git\" = 'http://nordri-admin:p%40ss%3A%2Fw%23rd@localhost:3000/siliconsaga/nordri.git' ]"
 
+# A process's argv is readable by every local user (ps, /proc): the secret must reach jq by stdin.
+stubdir=$(mktemp -d); trap 'rm -rf "$stubdir"' EXIT
+cat > "$stubdir/jq" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" > "$ARGLOG"
+cat > "$INLOG"
+printf 'stubbed'
+EOF
+chmod +x "$stubdir/jq"
+ARGLOG="$stubdir/argv" INLOG="$stubdir/stdin" PATH="$stubdir:$PATH" urlencode 's3cr3t-p@ss' >/dev/null
+check "urlencode keeps the value out of jq's argv" "! grep -q 's3cr3t-p@ss' \"\$stubdir/argv\""
+check "urlencode hands the value to jq on stdin" "grep -q 's3cr3t-p@ss' \"\$stubdir/stdin\""
+check "urlencode still encodes @ : / #" "[ \"\$(urlencode 'p@ss:/w#rd')\" = 'p%40ss%3A%2Fw%23rd' ]"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }
