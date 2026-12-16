@@ -6,7 +6,8 @@
 
 # Percent-encode a string so credentials with special chars (@, :, /, #) can be
 # embedded in a git URL without corrupting URL parsing.
-urlencode() { jq -rn --arg s "$1" '$s|@uri'; }
+# The value goes to jq on stdin: a process's argv is readable by every local user (ps, /proc), and this encodes passwords.
+urlencode() { printf '%s' "$1" | jq -rRs '@uri'; }
 
 # Build the Gitea URL bases from the resolved GITEA_* vars.
 # Sets: GITEA_API_URL, GITEA_GIT_BASE, GITEA_PROBE_URL.
