@@ -30,13 +30,14 @@ stub lib/gitops.sh 'GITOPS_NAMESPACE=gitops; GIT_SEED_SERVICE="gitea-http.gitea.
 gitops_canonical_org() { printf "%s" "${1#realm-}"; }
 gitops_vendor_org() { printf "%s-vendor" "${1#realm-}"; }
 gitops_git_service_target() { printf "%s" "${STUB_TARGET-forgejo-http.forgejo.svc.cluster.local}"; }
-gitops_ensure_git_service() { echo "CALL gitops_ensure_git_service $1" >> "$LOG"; }'
+gitops_ensure_git_service() { echo "CALL gitops_ensure_git_service $1" >> "$LOG"; }
+gitops_require_manifest_org() { echo "CALL gitops_require_manifest_org $1" >> "$LOG"; [[ "${1#realm-}" == siliconsaga ]] || { echo "❌ realm $1 hydrates into org ${1#realm-}, not siliconsaga" >&2; return 1; }; }'
 stub lib/argo.sh 'argo_hard_refresh_all() { echo "CALL argo_hard_refresh_all" >> "$LOG"; [[ -z "${STUB_REFRESH_FAIL:-}" ]]; }
 argo_wait_refresh_consumed() { echo "CALL argo_wait_refresh_consumed" >> "$LOG"; }
 argo_wait_operations_done() { echo "CALL argo_wait_operations_done $1" >> "$LOG"; }
 argo_wait_synced_healthy() { echo "CALL argo_wait_synced_healthy $1" >> "$LOG"; }'
 stub lib/seed-access.sh 'seed_access_server_family() { local v; v=$(curl -fsS --max-time 5 "$GITEA_PROBE_URL" | jq -r ".version // empty"); [[ -n "$v" ]] || return 1; if [[ "$v" == *+gitea-* ]]; then echo forgejo; else echo gitea; fi; }
-seed_access_open() { echo "CALL seed_access_open" >> "$LOG"; GITEA_USER=seeduser; GITEA_PASS=seedpw9; GITEA_HOST=localhost:3000; GITEA_SCHEME=http
+seed_access_open() { echo "CALL seed_access_open" >> "$LOG"; echo "SEED_ACCESS TARGET_SERVER=${TARGET_SERVER:-} GITEA_HOST=${GITEA_HOST:-} GITEA_SCHEME=${GITEA_SCHEME:-}" >> "$LOG"; GITEA_USER=seeduser; GITEA_PASS=seedpw9; GITEA_HOST=localhost:3000; GITEA_SCHEME=http
   GITEA_API_URL=http://localhost:3000; GITEA_GIT_BASE=http://seeduser:seedpw9@localhost:3000
   if [[ -n "${STUB_SEED_REUSED:-}" ]]; then echo "   Reusing existing gitea endpoint at localhost:3000."; return 0; fi
   kubectl port-forward svc/gitea-http -n gitea 3000:3000 >/dev/null 2>&1 & PF_PID=$!
@@ -152,6 +153,13 @@ STUB_SAME_TREES=1 run $G
 check "repository list comes from the realm claim, not a hardcoded list" 'logged "CALL hydrate_claim_repos $work/realm" && logged "mimir.git" && ! logged "nidavellir"'
 
 STUB_LIVE_CLUSTER=other run $G; check "live identity names another cluster: exit 1" '[[ $rc -eq 1 ]] && said "not .c1."'
+STUB_ROLE=bogus run $G
+check "an unknown live role is refused naming lab, test or prod; nothing opened, no lock" '[[ $rc -eq 1 ]] && said "lab, test or prod" && ! logged "port-forward" && ! logged "create configmap"'
+run realm-other c1
+check "a realm whose org nordri's manifests do not read is refused before anything opens" '[[ $rc -eq 1 ]] && logged "CALL gitops_require_manifest_org realm-other" && ! logged "port-forward" && ! logged "create configmap"'
+TARGET_SERVER=forgejo GITEA_HOST=gitea.example.org GITEA_SCHEME=https STUB_SAME_TREES=1 run $G
+check "the seed is opened as the seed on localhost:3000 over http, whatever TARGET_SERVER/GITEA_HOST/GITEA_SCHEME the environment carries" '[[ $rc -eq 0 ]] && logged "SEED_ACCESS TARGET_SERVER=seed GITEA_HOST=localhost:3000 GITEA_SCHEME=http"'
+check "no GNU-only base64 -d (macOS runs this too; the other scripts use --decode)" '! grep -q "base64 -d" "$root/scripts/graduate.sh"'
 STUB_MATURITY=bootstrap run $G; check "maturity not durable: exit 1, names maturity" '[[ $rc -eq 1 ]] && said "maturity" && said "durable or full" && ! logged "gitops_ensure_git_service"'
 STUB_FJ_DOWN=1 run $G; check "Forgejo unhealthy: exit 1, one accurate message" '[[ $rc -eq 1 ]] && said "healthz" && ! said "does not answer as Forgejo" && ! logged "gitops_ensure_git_service"'
 STUB_FJ_FAMILY=gitea run $G
@@ -273,7 +281,9 @@ STUB_FJ_DOWN=1 run $G --rollback --refresh-seed --accept-unverified
 check "--refresh-seed with Forgejo down is refused (exit 1)" '[[ $rc -eq 1 ]] && said "refresh-seed" && ! logged "gitops_ensure_git_service"'
 
 # retire
-old=$(date -u -d '4 days ago' +%Y-%m-%dT%H:%M:%SZ); new=$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ)
+iso_ago() { # $1 seconds → that long ago as YYYY-MM-DDTHH:MM:SSZ; GNU date first, then BSD/macOS date (which has no -d)
+  local t=$(( $(date -u +%s) - $1 )); date -u -d "@$t" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$t" +%Y-%m-%dT%H:%M:%SZ; }
+old=$(iso_ago 345600); new=$(iso_ago 3600)
 STUB_TARGET=gitea-http.gitea.svc.cluster.local STUB_REPOINTED_AT=$old STUB_SAME_TREES=1 run $G --retire-seed
 check "retire while the Service reads the seed: exit 1" '[[ $rc -eq 1 ]] && ! logged "^helm"'
 STUB_REPOINTED_AT=$new STUB_SAME_TREES=1 run $G --retire-seed

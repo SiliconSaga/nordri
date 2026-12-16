@@ -41,8 +41,10 @@ live="$(identity_live_value cluster)" || exit 1
 ROLE="$(identity_live_value role)" || exit 1
 MATURITY="$(identity_live_value maturity)" || exit 1
 TARGET="$(identity_live_value environment)" || exit 1
-[[ -n "$ROLE" ]] || { echo "❌ the live identity has no role" >&2; exit 1; }
+# The role gates the prod puller check and the test-role populate: an unknown one must not read as lab.
+case "$ROLE" in lab|test|prod) ;; *) echo "❌ the live identity's role is '${ROLE:-unset}', not lab, test or prod" >&2; exit 1 ;; esac
 require_kube_context "$TARGET" || exit 1
+gitops_require_manifest_org "$REALM" || exit 1
 ORG="$(gitops_canonical_org "$REALM")"; VORG="$(gitops_vendor_org "$REALM")"
 
 # Both port-forwards (the seed's PF_PID, Forgejo's PF_FJ) end with the command,
@@ -77,11 +79,14 @@ git_auth_setup() {
 }
 seed_open() { # port-forward the seed on 3000 ourselves; sets SEED_BASE; idempotent
   [[ -z "${SEED_BASE:-}" ]] || return 0
+  # The shared helper honors TARGET_SERVER, GITEA_HOST and GITEA_SCHEME from the environment; inherited
+  # values would send the seed side to Forgejo or a route. This run reads the seed by its own port-forward only.
+  TARGET_SERVER=seed GITEA_HOST=localhost:3000 GITEA_SCHEME=http
   seed_access_open || return 1
   # seed_access_open reuses a listener already on 3000 after checking only its server family, and the
   # forward it starts can lose the port in the gap before it binds: either way localhost:3000 could be
   # another cluster's seed, and the comparisons (and --refresh-seed's push) would run against that one.
-  [[ "$GITEA_HOST" != localhost:3000 ]] || kill -0 "${PF_PID:-}" 2>/dev/null \
+  kill -0 "${PF_PID:-}" 2>/dev/null \
     || { echo "❌ localhost:3000 was not opened by this run's port-forward (a listener was already there, or ours exited), so it may not be this cluster's seed; stop whatever holds the port and re-run" >&2; return 1; }
   SEED_BASE="$GITEA_SCHEME://$GITEA_USER@$GITEA_HOST"; git_auth_setup
 }
@@ -95,9 +100,9 @@ forgejo_open() { # port-forward forgejo-http on 3001; sets FJ_URL FJ_BASE FJ_AUT
   curl -fsS --max-time 2 http://localhost:3001/api/healthz >/dev/null 2>&1 || { echo "❌ Forgejo is not answering /api/healthz" >&2; return 1; }
   fam=$(GITEA_PROBE_URL=http://localhost:3001/api/v1/version seed_access_server_family)
   [[ "$fam" == forgejo ]] || { echo "❌ localhost:3001 does not answer as Forgejo (${fam:-version unreadable}); stop whatever holds the port" >&2; return 1; }
-  user=$(kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.username}' | base64 -d) || { echo "❌ could not read the forgejo/forgejo-admin username" >&2; return 1; }
+  user=$(kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.username}' | base64 --decode) || { echo "❌ could not read the forgejo/forgejo-admin username" >&2; return 1; }
   [[ -n "$user" ]] || { echo "❌ forgejo/forgejo-admin has an empty username" >&2; return 1; }
-  kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.password}' | base64 -d > "$work/fjpw" || { echo "❌ could not read the forgejo/forgejo-admin password" >&2; return 1; }
+  kubectl get secret -n forgejo forgejo-admin -o jsonpath='{.data.password}' | base64 --decode > "$work/fjpw" || { echo "❌ could not read the forgejo/forgejo-admin password" >&2; return 1; }
   FJ_AUTH=$(GITEA_USER="$user" GITEA_PASS="$(cat "$work/fjpw")" gitea_curl_auth_file) || { echo "❌ could not write the Forgejo curl config" >&2; return 1; }
   FJ_URL=http://localhost:3001; FJ_BASE="http://$user@localhost:3001"; git_auth_setup
 }
@@ -222,6 +227,8 @@ do_rollback() {
   repoint_and_wait "$GIT_SEED_SERVICE" || return 1
   echo "✅ $CLUSTER reads the seed again."
 }
+iso_epoch() { # $1 YYYY-MM-DDTHH:MM:SSZ → epoch seconds; GNU date first, then BSD/macOS date (which has no -d)
+  [[ -n "$1" ]] || return 1; date -u -d "$1" +%s 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$1" +%s 2>/dev/null; }
 do_retire() {
   local at age ts target
   target=$(gitops_git_service_target) || return 1
@@ -229,7 +236,7 @@ do_retire() {
   [[ "$ROLE" != prod ]] || { echo "❌ a prod cluster keeps its seed until the Phase 4 restore drills pass (the record's retirement gates); not implemented here by design" >&2; return 1; }
   at=$(kubectl get service git -n gitops -o jsonpath='{.metadata.annotations.nordri\.siliconsaga\.org/repointed-at}' 2>"$work/err") \
     || { echo "❌ could not read the git Service: $(tr -d '\r' < "$work/err")" >&2; return 1; }
-  ts=$(date -u -d "$at" +%s 2>/dev/null)
+  ts=$(iso_epoch "$at")
   if [[ -n "$at" && "$ts" =~ ^[0-9]+$ ]]; then
     age=$(( $(date -u +%s) - ts ))
     [[ $age -ge 259200 || $FORCE -eq 1 ]] || { echo "❌ repointed $((age/3600))h ago; the seed stays at least 72h (--force overrides only this)" >&2; return 1; }
