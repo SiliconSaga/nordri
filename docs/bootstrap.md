@@ -292,42 +292,13 @@ credentials through OpenBAO once it ships in Nidavellir.
 
 ## Graduation
 
-A cluster reads its Git through the stable Service `gitops/git`, which
-bootstrap points at the seed Gitea. `scripts/graduate.sh <realm> <cluster>`
-repoints it at the cluster's Forgejo (it follows kubectl's current context and
-refuses when the live identity names another cluster). The repositories it
-checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
+A cluster reads its Git through the stable Service `gitops/git`, which bootstrap points at the seed Gitea. `scripts/graduate.sh <realm> <cluster>` repoints it at the cluster's Forgejo (it follows kubectl's current context and refuses when the live identity names another cluster). The repositories it checks are the realm's Forgejo claim (`cluster/forgejo/claim.yaml`).
 
-- **Graduate** (default): needs maturity `durable` or `full`, a healthy Forgejo with
-  `main` on every claimed repository, every vendor mirror and every vendor tag
-  the Applications pin, and, on a `prod` cluster, a successful puller run
-  (the `forgejo-puller-state` ConfigMap, or until it exists the newest Job of
-  CronJob `forgejo-puller`). It then compares the seed's trees with Forgejo's;
-  any difference stops it with exit 2 unless `--accept-diff`. A `test`-role
-  cluster has its Forgejo filled first, by a verbatim push of the seed's trees
-  (so an empty Forgejo can pass), which means a refusal from the vendor-mirror,
-  tag or puller checks can come after Forgejo was written.
-  Then it repoints, hard-refreshes and waits for Synced and Healthy.
-- **`--rollback`**: repoints at the seed. It compares the same way
-  (`--accept-diff`); `--refresh-seed` first pushes Forgejo's `main` into the
-  seed. With Forgejo unreadable it can only compare the seed snapshots'
-  `Source-Commit:` trailers with what the puller recorded, so it requires
-  `--accept-unverified` (and refuses `--refresh-seed`).
-- **`--retire-seed`**: removes the seed Gitea. It refuses until the Service has
-  read Forgejo for three days (72h; `--force` overrides only that duration) and
-  re-checks Forgejo's preconditions. A prod cluster's seed stays through
-  Phase 4's restore drills: the script refuses there, `--force` or not.
+- **Graduate** (default): needs maturity `durable` or `full`, a healthy Forgejo with `main` on every claimed repository, every vendor mirror and every vendor tag the Applications pin, and, on a `prod` cluster, a successful puller run (the `forgejo-puller-state` ConfigMap, or until it exists the newest Job of CronJob `forgejo-puller`). It then compares the seed's trees with Forgejo's; any difference stops it with exit 2 unless `--accept-diff`. A `test`-role cluster has its Forgejo filled first, by a verbatim push of the seed's trees (so an empty Forgejo can pass), which means a refusal from the vendor-mirror, tag or puller checks can come after Forgejo was written. Then it repoints, hard-refreshes and waits for Synced and Healthy.
+- **`--rollback`**: repoints at the seed. It compares the same way (`--accept-diff`); `--refresh-seed` first pushes Forgejo's `main` into the seed. With Forgejo unreadable it can only compare the seed snapshots' `Source-Commit:` trailers with what the puller recorded, so it requires `--accept-unverified` (and refuses `--refresh-seed`).
+- **`--retire-seed`**: removes the seed Gitea. It refuses until the Service has read Forgejo for three days (72h; `--force` overrides only that duration) and re-checks Forgejo's preconditions. A prod cluster's seed stays through Phase 4's restore drills: the script refuses there, `--force` or not.
 
-All three modes read the seed and Forgejo through port-forwards the run itself
-opens: a listener already on 3000 or 3001 is refused, since it could be another
-cluster's server. One run holds a cluster at a time, through the ConfigMap
-`gitops/graduate-lock` (taken at the start, removed at exit), so a rollback
-cannot repoint the Service while a retirement is between its checks and the
-uninstall; a run killed outright leaves the ConfigMap behind, to delete by hand.
-With Forgejo unreadable, a seed snapshot that cannot be read either refuses the
-rollback: `--accept-unverified` covers an unverified comparison, not an
-unreadable destination.
-
+All three modes read the seed and Forgejo through port-forwards the run itself opens: a listener already on 3000 or 3001 is refused, since it could be another cluster's server. One run holds a cluster at a time, through the ConfigMap `gitops/graduate-lock` (taken at the start, removed at exit), so a rollback cannot repoint the Service while a retirement is between its checks and the uninstall; a run killed outright leaves the ConfigMap behind, to delete by hand. With Forgejo unreadable, a seed snapshot that cannot be read either refuses the rollback: `--accept-unverified` covers an unverified comparison, not an unreadable destination.
 ## Diagrams
 
 ### Bootstrap sequence (L2–L4)
