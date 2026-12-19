@@ -133,10 +133,23 @@ ops_n() { ( . "$root/lib/argo.sh"; _pred_ops_done <<< "$1" ); }
 check "ops: Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tRunning\t\t\n')\" == a ]]"
 check "ops: .operation set before the phase reads Running is named" "[[ \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t{\"sync\":{}}\n')\" == a ]]"
 check "ops: done with no .operation prints nothing" "[[ -z \"\$(ops_n \$'a\tSynced\tHealthy\tSucceeded\t\t\n')\" ]]"
-check "synced-healthy: the stragglers are named" "[[ \"\$( ( . \"\$root/lib/argo.sh\"; _pred_synced_healthy <<< \$'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\t\t\t\nc\tSynced\tDegraded\t\t\t\n' ) )\" == \$'b\nc' ]]"
+sh_n() { ( . "$root/lib/argo.sh"; _pred_synced_healthy <<< "$1" ); }
+check "synced-healthy: the stragglers are named" "[[ \"\$(sh_n \$'a\tSynced\tHealthy\t\t\t\t{}\nb\tOutOfSync\tHealthy\t\t\t\t{\"prune\":true}\nc\tSynced\tDegraded\t\t\t\t{}\n')\" == \$'b\nc' ]]"
+# column 7 is .spec.syncPolicy.automated: an Application that syncs by hand is
+# settled once Healthy (OutOfSync there waits for a human, not for Git), while
+# one with automated sync must reach Synced
+check "synced-healthy: a manual-sync Application that is Healthy but OutOfSync is not a straggler" "[[ -z \"\$(sh_n \$'d\tOutOfSync\tHealthy\t\t\t\t\n')\" ]]"
+check "synced-healthy: a manual-sync Application that is not Healthy is still named" "[[ \"\$(sh_n \$'e\tOutOfSync\tDegraded\t\t\t\t\n')\" == e ]]"
+check "synced-healthy: an automated Application that is Healthy but OutOfSync is still named" "[[ \"\$(sh_n \$'f\tOutOfSync\tHealthy\t\t\t\t{}\n')\" == f ]]"
+# column 8 is .spec.syncPolicy.automated.enabled (Argo CD 3.x): false pauses
+# automated sync while keeping the block, so it counts as manual sync
+check "synced-healthy: automated.enabled false is manual sync: Healthy but OutOfSync is not a straggler" "[[ -z \"\$(sh_n \$'g\tOutOfSync\tHealthy\t\t\t\t{\"enabled\":false}\tfalse\n')\" ]]"
+check "synced-healthy: automated.enabled true still requires Synced" "[[ \"\$(sh_n \$'h\tOutOfSync\tHealthy\t\t\t\t{\"enabled\":true}\ttrue\n')\" == h ]]"
+check "the rows query carries .spec.syncPolicy.automated.enabled" "grep -qF '{.spec.syncPolicy.automated.enabled}' \"\$root/lib/argo.sh\""
+check "the rows query carries .spec.syncPolicy.automated as its last column" "grep -qF '{.spec.syncPolicy.automated}' \"\$root/lib/argo.sh\""
 # a wait that times out names the stragglers on one line and details each from
 # one list request (the stub answers every get with the same rows)
-printf '%s' $'a\tSynced\tHealthy\t\t\t\nb\tOutOfSync\tHealthy\tRunning\t\t\nc\tSynced\tDegraded\tFailed\t\t\n' > "$STUB_STATE"
+printf '%s' $'a\tSynced\tHealthy\t\t\t\t{}\nb\tOutOfSync\tHealthy\tRunning\t\t\t{}\nc\tSynced\tDegraded\tFailed\t\t\t{}\n' > "$STUB_STATE"
 ( . "$root/lib/argo.sh"; argo_wait 0 "Synced and Healthy" _pred_synced_healthy ) > "$work/unh" 2>&1; rc=$?
 check "timeout: the stragglers are named on the timeout line" "[[ $rc -eq 1 ]] && grep -q 'Still not there: b c' \"\$work/unh\""
 check "timeout: each straggler gets one detail line, from a single list request" "grep -q '^   b: OutOfSync' \"\$work/unh\" && grep -q '^   c: Synced' \"\$work/unh\" && ! grep -q '^   a:' \"\$work/unh\" && [[ \$(grep -c 'KUBECTL get application' \"\$STUB_LOG\") -eq 2 ]]"

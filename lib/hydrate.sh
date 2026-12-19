@@ -54,7 +54,10 @@ hydrate_prepare_tree() {
 # Push a prepared tree to the seed Gitea as a forced fresh main. Runs in a
 # subshell so the caller's cwd is untouched even on failure.
 hydrate_push_tree() {
-    local dir="$1" owner="$2" gitea_repo="$3" commit_msg="$4" src_sha="${5:-unknown}"
+    local dir="$1" owner="$2" gitea_repo="$3" commit_msg="$4" src_sha="${5:-unknown}" src_dir="${6:-}" modes execs plains entry
+    # The subshell changes into the snapshot, so a relative source (a *_DIR
+    # override) is made absolute first; one that does not exist is dropped.
+    if [[ -n "$src_dir" ]]; then src_dir=$(cd "$src_dir" 2>/dev/null && pwd) || src_dir=""; fi
     # Every step checked: without set -e a failed add or commit would still push.
     (
         cd "$dir" || exit 1
@@ -63,6 +66,27 @@ hydrate_push_tree() {
         git config user.name "${HYDRATE_COMMITTER:-Nordri Bootstrap}" || exit 1
         git checkout -b main || exit 1
         git add . || exit 1
+        # Executable bits come from the source's INDEX, not the disk. A Windows
+        # checkout (core.fileMode false) shows 644 for every file, so the add
+        # above records 100644 for scripts GitHub holds as 100755, and the seed's
+        # trees then never match a puller-filled Forgejo whose blobs are identical
+        # (graduate.sh refused GKE on 2026-12-16 for that alone). Only tracked
+        # files have an index mode; a source that is not a checkout has none.
+        if [[ -n "$src_dir" ]] && git -C "$src_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            modes=$(mktemp) || exit 1; execs=$(mktemp) || exit 1; plains=$(mktemp) || exit 1
+            git -C "$src_dir" ls-files -s -z > "$modes" || exit 1
+            # Both directions: a 644 entry marked executable on disk (a stray
+            # chmod on a Linux checkout) goes back to 100644 the same way.
+            while IFS= read -r -d '' entry; do
+                case "$entry" in
+                    100755*) printf '%s\0' "${entry#*$'\t'}" >> "$execs" ;;
+                    100644*) printf '%s\0' "${entry#*$'\t'}" >> "$plains" ;;
+                esac
+            done < "$modes"
+            git update-index --chmod=+x -z --stdin < "$execs" || exit 1
+            git update-index --chmod=-x -z --stdin < "$plains" || exit 1
+            rm -f "$modes" "$execs" "$plains"
+        fi
         git commit -q -m "$commit_msg" -m "Source-Commit: $src_sha" || exit 1
         git remote add origin "$GITEA_GIT_BASE/$owner/$gitea_repo.git" || exit 1
         git push -u origin main --force
@@ -95,7 +119,7 @@ hydrate_working_tree_repo() {
     TEMP_DIRS+=("$tmp")
     hydrate_prepare_tree "$src_dir" "$tmp" \
         || { echo "❌ could not prepare the $gitea_repo tree from $src_dir" >&2; rm -rf "$tmp"; return 1; }
-    hydrate_push_tree "$tmp" "$owner" "$gitea_repo" "$commit_msg" "$src_sha" \
+    hydrate_push_tree "$tmp" "$owner" "$gitea_repo" "$commit_msg" "$src_sha" "$src_dir" \
         || { echo "❌ pushing $gitea_repo to $owner/$gitea_repo failed" >&2; rm -rf "$tmp"; return 1; }
     rm -rf "$tmp"
     echo "✅ '$gitea_repo' hydrated to ${HYDRATE_TARGET_LABEL:-Seed Gitea}."

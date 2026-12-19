@@ -34,11 +34,18 @@ gitea_install_seed() {
     helm repo add gitea-charts https://dl.gitea.io/charts/ >/dev/null 2>&1 || true
     helm repo update gitea-charts >/dev/null
     kubectl create namespace gitea --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    helm upgrade --install gitea gitea-charts/gitea \
+    # The password goes to helm by file: a process's argv is readable by every
+    # local user (ps, /proc), and --set-string put it there.
+    local passfile rc
+    passfile=$(mktemp) || return 1
+    printf '%s' "$GITEA_PASS" > "$passfile" || { rm -f "$passfile"; return 1; }
+    # In a condition, so a caller's set -e (bootstrap.sh) cannot skip the
+    # removal below when helm fails.
+    if helm upgrade --install gitea gitea-charts/gitea \
       --namespace gitea \
       ${version_args[@]+"${version_args[@]}"} \
       --set-string gitea.admin.username="$GITEA_USER" \
-      --set-string gitea.admin.password="$GITEA_PASS" \
+      --set-file gitea.admin.password="$passfile" \
       --set persistence.enabled=false \
       --set postgresql-ha.enabled=false \
       --set postgresql.enabled=false \
@@ -51,7 +58,9 @@ gitea_install_seed() {
       --set containerSecurityContext.runAsUser=1000 \
       --set containerSecurityContext.runAsGroup=1000 \
       --set podSecurityContext.fsGroup=1000 \
-      --set rootless=true
+      --set rootless=true; then rc=0; else rc=$?; fi
+    rm -f "$passfile"
+    return $rc
 }
 
 # Wait for the seed Gitea pod to report Ready. Returns non-zero on timeout.

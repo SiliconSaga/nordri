@@ -6,12 +6,12 @@ ARGO_NS="${ARGO_NS:-argo}"
 ARGO_REQUEST_TIMEOUT=30
 
 # One line per Application, name first, so one with no sync status yet still
-# shows up: name<TAB>sync<TAB>health<TAB>opphase<TAB>refresh-annotation<TAB>operation
+# shows up: name<TAB>sync<TAB>health<TAB>opphase<TAB>refresh-annotation<TAB>operation<TAB>automated<TAB>automated-enabled
 # The last column is the requested .operation itself (compact JSON, empty when
 # none is pending): it is set before operationState.phase turns Running, and
 # the phase still shows the previous operation's result in that window.
 _argo_rows() {
-    kubectl get applications -n "$ARGO_NS" --request-timeout="${1:-30}s" -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.sync.status}{"\t"}{.status.health.status}{"\t"}{.status.operationState.phase}{"\t"}{.metadata.annotations.argocd\.argoproj\.io/refresh}{"\t"}{.operation}{"\n"}{end}' | tr -d '\r'
+    kubectl get applications -n "$ARGO_NS" --request-timeout="${1:-30}s" -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.sync.status}{"\t"}{.status.health.status}{"\t"}{.status.operationState.phase}{"\t"}{.metadata.annotations.argocd\.argoproj\.io/refresh}{"\t"}{.operation}{"\t"}{.spec.syncPolicy.automated}{"\t"}{.spec.syncPolicy.automated.enabled}{"\n"}{end}' | tr -d '\r'
 }
 
 # argo_wait <timeout> <label> <predicate-fn>: the predicate reads the rows on
@@ -51,7 +51,13 @@ argo_wait() {
     done
 }
 _pred_settled() { awk -F'\t' '$1!="" && ($2=="" || $2=="Unknown") {print $1}'; }
-_pred_synced_healthy() { awk -F'\t' '$1!="" && ($2!="Synced" || $3!="Healthy") {print $1}'; }
+# Column 7 is .spec.syncPolicy.automated (empty when the Application syncs by
+# hand) and column 8 its `enabled` (Argo CD 3.x: false pauses automated sync
+# while keeping the block, so it counts as manual too). A manual-sync
+# Application is settled once Healthy: OutOfSync there waits for a human, not
+# for Git (xenforo held graduate's wait on GKE, 2026-12-16, by design). One
+# with automated sync active must reach Synced.
+_pred_synced_healthy() { awk -F'\t' '$1!="" && ($3!="Healthy" || ($7!="" && $8!="false" && $2!="Synced")) {print $1}'; }
 _pred_ops_done() { awk -F'\t' '$1!="" && ($4=="Running" || $4=="Terminating" || $6!="") {print $1}'; }
 argo_wait_settled() { argo_wait "${1:-900}" "settled (not Unknown)" _pred_settled; }
 argo_wait_synced_healthy() { argo_wait "${1:-900}" "Synced and Healthy" _pred_synced_healthy; }
