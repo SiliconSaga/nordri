@@ -141,6 +141,11 @@ check "synced-healthy: the stragglers are named" "[[ \"\$(sh_n \$'a\tSynced\tHea
 check "synced-healthy: a manual-sync Application that is Healthy but OutOfSync is not a straggler" "[[ -z \"\$(sh_n \$'d\tOutOfSync\tHealthy\t\t\t\t\n')\" ]]"
 check "synced-healthy: a manual-sync Application that is not Healthy is still named" "[[ \"\$(sh_n \$'e\tOutOfSync\tDegraded\t\t\t\t\n')\" == e ]]"
 check "synced-healthy: an automated Application that is Healthy but OutOfSync is still named" "[[ \"\$(sh_n \$'f\tOutOfSync\tHealthy\t\t\t\t{}\n')\" == f ]]"
+# column 8 is .spec.syncPolicy.automated.enabled (Argo CD 3.x): false pauses
+# automated sync while keeping the block, so it counts as manual sync
+check "synced-healthy: automated.enabled false is manual sync: Healthy but OutOfSync is not a straggler" "[[ -z \"\$(sh_n \$'g\tOutOfSync\tHealthy\t\t\t\t{\"enabled\":false}\tfalse\n')\" ]]"
+check "synced-healthy: automated.enabled true still requires Synced" "[[ \"\$(sh_n \$'h\tOutOfSync\tHealthy\t\t\t\t{\"enabled\":true}\ttrue\n')\" == h ]]"
+check "the rows query carries .spec.syncPolicy.automated.enabled" "grep -qF '{.spec.syncPolicy.automated.enabled}' \"\$root/lib/argo.sh\""
 check "the rows query carries .spec.syncPolicy.automated as its last column" "grep -qF '{.spec.syncPolicy.automated}' \"\$root/lib/argo.sh\""
 # a wait that times out names the stragglers on one line and details each from
 # one list request (the stub answers every get with the same rows)

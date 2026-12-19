@@ -38,6 +38,16 @@ check "the admin password is not on helm's argv" "[[ \"\$HELM_ARGS\" != *'s3cr3t
 check "the password reaches helm by --set-file" "[[ \"\$HELM_ARGS\" == *'--set-file gitea.admin.password='* ]]"
 check "the file helm read held the password" "[[ \"\$HELM_PASS_SEEN\" == 's3cr3t-pw' ]]"
 check "the password file is removed after the install" "[[ -n \"\$HELM_PASS_FILE\" && ! -e \"\$HELM_PASS_FILE\" ]]"
+# A failing helm under the caller's errexit (bootstrap.sh runs set -e): the
+# password file must still be removed, and helm's status is what comes back.
+PASSPATH=$(mktemp)
+# shellcheck disable=SC2329
+( set -e
+  helm() { [[ "$1" == upgrade ]] || return 0; local a; for a in "$@"; do [[ "$a" == gitea.admin.password=* ]] && printf '%s' "${a#*=}" > "$PASSPATH"; done; return 3; }
+  kubectl() { return 0; }
+  gitea_install_seed ) >/dev/null 2>&1; rc=$?
+check "a failing helm returns its status under errexit" "[[ $rc -eq 3 ]]"
+check "a failing helm under errexit still leaves no password file behind" "[[ -s \"\$PASSPATH\" && ! -e \"\$(cat \"\$PASSPATH\")\" ]]"
 
 GITEA_CHART_VERSION=12.7.0
 gitea_install_seed
