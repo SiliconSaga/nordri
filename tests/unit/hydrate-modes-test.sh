@@ -57,4 +57,23 @@ git init -q --bare "$work/seed/org/oldrepo.git"
 hydrate_push_tree "$odst" org oldrepo "snapshot" unknown >/dev/null 2>&1; rc=$?
 check "without a source argument the push still succeeds" "[[ $rc -eq 0 ]]"
 
+# The other direction: a file the index holds as 100644 but the disk marks
+# executable (a stray chmod on a Linux checkout) must come out 100644 too.
+# Modes come from the index, both ways.
+git init -q --bare "$work/seed/org/minusrepo.git"
+mdst="$work/mdst"; mkdir -p "$mdst"
+hydrate_prepare_tree "$src" "$mdst" || { echo "prepare failed"; exit 1; }
+chmod 755 "$mdst/plain.txt"
+hydrate_push_tree "$mdst" org minusrepo "snapshot" "$src_sha" "$src" >/dev/null 2>&1; rc=$?
+check "a 100644 index entry marked executable on disk is pushed as 100644" "[[ $rc -eq 0 ]] && [[ \"\$(git -C \"\$work/seed/org/minusrepo.git\" ls-tree main plain.txt | cut -c1-6)\" == 100644 ]]"
+
+# A relative source path (a *_DIR override) must still be found from inside
+# the subshell, which has changed into the snapshot directory.
+git init -q --bare "$work/seed/org/relrepo.git"
+rdst="$work/rdst"; mkdir -p "$rdst"
+hydrate_prepare_tree "$src" "$rdst" || { echo "prepare failed"; exit 1; }
+chmod 644 "$rdst/run.sh"
+( cd "$work" && hydrate_push_tree "$rdst" org relrepo "snapshot" "$src_sha" "src" ) >/dev/null 2>&1; rc=$?
+check "a relative source path still restores the executable bit" "[[ $rc -eq 0 ]] && [[ \"\$(git -C \"\$work/seed/org/relrepo.git\" ls-tree main run.sh | cut -c1-6)\" == 100755 ]]"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

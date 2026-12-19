@@ -39,7 +39,9 @@ gitea_install_seed() {
     local passfile rc
     passfile=$(mktemp) || return 1
     printf '%s' "$GITEA_PASS" > "$passfile" || { rm -f "$passfile"; return 1; }
-    helm upgrade --install gitea gitea-charts/gitea \
+    # In a condition, so a caller's set -e (bootstrap.sh) cannot skip the
+    # removal below when helm fails.
+    if helm upgrade --install gitea gitea-charts/gitea \
       --namespace gitea \
       ${version_args[@]+"${version_args[@]}"} \
       --set-string gitea.admin.username="$GITEA_USER" \
@@ -56,8 +58,7 @@ gitea_install_seed() {
       --set containerSecurityContext.runAsUser=1000 \
       --set containerSecurityContext.runAsGroup=1000 \
       --set podSecurityContext.fsGroup=1000 \
-      --set rootless=true
-    rc=$?
+      --set rootless=true; then rc=0; else rc=$?; fi
     rm -f "$passfile"
     return $rc
 }
