@@ -54,7 +54,7 @@ hydrate_prepare_tree() {
 # Push a prepared tree to the seed Gitea as a forced fresh main. Runs in a
 # subshell so the caller's cwd is untouched even on failure.
 hydrate_push_tree() {
-    local dir="$1" owner="$2" gitea_repo="$3" commit_msg="$4" src_sha="${5:-unknown}" src_dir="${6:-}" modes execs plains entry
+    local dir="$1" owner="$2" gitea_repo="$3" commit_msg="$4" src_sha="${5:-unknown}" src_dir="${6:-}" modes tracked execs plains entry path
     # The subshell changes into the snapshot, so a relative source (a *_DIR
     # override) is made absolute first; one that does not exist is dropped.
     if [[ -n "$src_dir" ]]; then src_dir=$(cd "$src_dir" 2>/dev/null && pwd) || src_dir=""; fi
@@ -73,19 +73,31 @@ hydrate_push_tree() {
         # (graduate.sh refused GKE on 2026-12-16 for that alone). Only tracked
         # files have an index mode; a source that is not a checkout has none.
         if [[ -n "$src_dir" ]] && git -C "$src_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            modes=$(mktemp) || exit 1; execs=$(mktemp) || exit 1; plains=$(mktemp) || exit 1
+            modes=$(mktemp) || exit 1; tracked=$(mktemp) || exit 1; execs=$(mktemp) || exit 1; plains=$(mktemp) || exit 1
             git -C "$src_dir" ls-files -s -z > "$modes" || exit 1
             # Both directions: a 644 entry marked executable on disk (a stray
-            # chmod on a Linux checkout) goes back to 100644 the same way.
+            # chmod on a Linux checkout) goes back to 100644 the same way. Only
+            # paths the snapshot has: the index can name a file the checkout no
+            # longer holds.
             while IFS= read -r -d '' entry; do
+                path="${entry#*$'\t'}"
+                [[ -e "$path" || -L "$path" ]] || continue
+                printf '%s\0' "$path" >> "$tracked"
                 case "$entry" in
-                    100755*) printf '%s\0' "${entry#*$'\t'}" >> "$execs" ;;
-                    100644*) printf '%s\0' "${entry#*$'\t'}" >> "$plains" ;;
+                    100755*) printf '%s\0' "$path" >> "$execs" ;;
+                    100644*) printf '%s\0' "$path" >> "$plains" ;;
                 esac
             done < "$modes"
+            # A tracked file that matches .gitignore (committed before the rule,
+            # or forced in) is in the snapshot, but the add above skipped it, and
+            # the mode pass would stop on a path missing from the index. Force
+            # every tracked path in: the seed carries what the source tracks.
+            if [[ -s "$tracked" ]]; then
+                git --literal-pathspecs add -f --pathspec-from-file="$tracked" --pathspec-file-nul || exit 1
+            fi
             git update-index --chmod=+x -z --stdin < "$execs" || exit 1
             git update-index --chmod=-x -z --stdin < "$plains" || exit 1
-            rm -f "$modes" "$execs" "$plains"
+            rm -f "$modes" "$tracked" "$execs" "$plains"
         fi
         git commit -q -m "$commit_msg" -m "Source-Commit: $src_sha" || exit 1
         git remote add origin "$GITEA_GIT_BASE/$owner/$gitea_repo.git" || exit 1

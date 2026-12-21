@@ -76,4 +76,27 @@ chmod 644 "$rdst/run.sh"
 ( cd "$work" && hydrate_push_tree "$rdst" org relrepo "snapshot" "$src_sha" "src" ) >/dev/null 2>&1; rc=$?
 check "a relative source path still restores the executable bit" "[[ $rc -eq 0 ]] && [[ \"\$(git -C \"\$work/seed/org/relrepo.git\" ls-tree main run.sh | cut -c1-6)\" == 100755 ]]"
 
+# A tracked file that matches the source's .gitignore (committed before the
+# rule, or forced in) is in the snapshot, but `git add .` in the fresh repo
+# skips it, so the mode pass used to fail on a path missing from the index and
+# the whole hydration stopped. Tracked files reach the seed whatever .gitignore
+# says; untracked ignored files still do not.
+isrc="$work/isrc"; mkdir -p "$isrc/tools"
+git -C "$isrc" init -q
+printf 'tools/\n*.log\n' > "$isrc/.gitignore"
+printf '#!/bin/sh\n' > "$isrc/tools/keep.sh"
+echo noise > "$isrc/scratch.log"
+git -C "$isrc" add .
+git -C "$isrc" add -f tools/keep.sh
+git -C "$isrc" update-index --chmod=+x tools/keep.sh
+git -C "$isrc" -c user.email=t@t -c user.name=t commit -q -m init
+git init -q --bare "$work/seed/org/ignrepo.git"
+idst="$work/idst"; mkdir -p "$idst"
+hydrate_prepare_tree "$isrc" "$idst" || { echo "prepare failed"; exit 1; }
+chmod 644 "$idst/tools/keep.sh"
+hydrate_push_tree "$idst" org ignrepo "snapshot" "$(git -C "$isrc" rev-parse HEAD)" "$isrc" >/dev/null 2>&1; rc=$?
+check "a tracked file matching .gitignore does not stop the hydration" "[[ $rc -eq 0 ]]"
+check "the tracked ignored file reaches the seed with its index mode" "[[ \"\$(git -C \"\$work/seed/org/ignrepo.git\" ls-tree main tools/keep.sh | cut -c1-6)\" == 100755 ]]"
+check "an untracked ignored file still stays behind" "! git -C \"\$work/seed/org/ignrepo.git\" ls-tree main scratch.log | grep -q scratch.log"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

@@ -7,16 +7,16 @@ fails=0
 check() { if eval "$2"; then echo "ok - $1"; else echo "NOT OK - $1"; fails=$((fails+1)); fi; }
 
 # Stub the cluster tools: record helm's install args, swallow everything else.
-# The password must reach helm through a file, never its argv (readable by every
-# local user via ps or /proc), so the stub also records what --set-file named
-# and what that file held while helm ran.
-HELM_ARGS=""; HELM_PASS_FILE=""; HELM_PASS_SEEN=""
+# The password must reach helm on stdin (`-f -`), never its argv (readable by
+# every local user via ps or /proc) and never a file on disk (an interrupted
+# run would leave it there), so the stub also records what it read on stdin.
+HELM_LOG=$(mktemp); HELM_IN=$(mktemp); trap 'rm -f "$HELM_LOG" "$HELM_IN"' EXIT
+# helm runs last in a pipeline, so the stub is in a subshell: it records to
+# files, not variables.
 helm() {
   if [[ "$1" == "upgrade" ]]; then
-    HELM_ARGS="$*"
-    local a; for a in "$@"; do
-      if [[ "$a" == gitea.admin.password=* ]]; then HELM_PASS_FILE="${a#*=}"; HELM_PASS_SEEN="$(cat "$HELM_PASS_FILE" 2>/dev/null)"; fi
-    done
+    printf '%s' "$*" > "$HELM_LOG"
+    local a; for a in "$@"; do [[ "$a" == "-" ]] && cat > "$HELM_IN"; done
   fi
   return 0
 }
@@ -27,6 +27,7 @@ kubectl() { return 0; }
 GITEA_USER='nordri-admin'; GITEA_PASS='s3cr3t-pw'
 unset GITEA_CHART_VERSION
 gitea_install_seed
+HELM_ARGS=$(cat "$HELM_LOG"); HELM_STDIN=$(cat "$HELM_IN")
 check "installs the gitea release" "[[ \"\$HELM_ARGS\" == 'upgrade --install gitea gitea-charts/gitea --namespace gitea '* ]]"
 check "no volume" "[[ \"\$HELM_ARGS\" == *'persistence.enabled=false'* ]]"
 check "sqlite, not the postgres default" "[[ \"\$HELM_ARGS\" == *'DB_TYPE=sqlite3'* ]]"
@@ -35,22 +36,20 @@ check "valkey-cluster subchart off" "[[ \"\$HELM_ARGS\" == *'valkey-cluster.enab
 check "admin user passed" "[[ \"\$HELM_ARGS\" == *'gitea.admin.username=nordri-admin'* ]]"
 check "unpinned by default" "[[ \"\$HELM_ARGS\" != *'--version'* ]]"
 check "the admin password is not on helm's argv" "[[ \"\$HELM_ARGS\" != *'s3cr3t-pw'* ]]"
-check "the password reaches helm by --set-file" "[[ \"\$HELM_ARGS\" == *'--set-file gitea.admin.password='* ]]"
-check "the file helm read held the password" "[[ \"\$HELM_PASS_SEEN\" == 's3cr3t-pw' ]]"
-check "the password file is removed after the install" "[[ -n \"\$HELM_PASS_FILE\" && ! -e \"\$HELM_PASS_FILE\" ]]"
-# A failing helm under the caller's errexit (bootstrap.sh runs set -e): the
-# password file must still be removed, and helm's status is what comes back.
-PASSPATH=$(mktemp)
+check "the password reaches helm as a values document on stdin" "[[ \"\$HELM_ARGS\" == *' -f - '* ]] && [[ \"\$(printf '%s' \"\$HELM_STDIN\" | jq -r .gitea.admin.password)\" == 's3cr3t-pw' ]]"
+check "nothing else names the password key on argv" "[[ \"\$HELM_ARGS\" != *'gitea.admin.password'* ]]"
+# A failing helm under the caller's errexit (bootstrap.sh runs set -e): helm's
+# status is what comes back.
 # shellcheck disable=SC2329
 ( set -e
-  helm() { [[ "$1" == upgrade ]] || return 0; local a; for a in "$@"; do [[ "$a" == gitea.admin.password=* ]] && printf '%s' "${a#*=}" > "$PASSPATH"; done; return 3; }
+  helm() { [[ "$1" == upgrade ]] || return 0; cat >/dev/null; return 3; }
   kubectl() { return 0; }
   gitea_install_seed ) >/dev/null 2>&1; rc=$?
 check "a failing helm returns its status under errexit" "[[ $rc -eq 3 ]]"
-check "a failing helm under errexit still leaves no password file behind" "[[ -s \"\$PASSPATH\" && ! -e \"\$(cat \"\$PASSPATH\")\" ]]"
 
 GITEA_CHART_VERSION=12.7.0
 gitea_install_seed
+HELM_ARGS=$(cat "$HELM_LOG")
 check "GITEA_CHART_VERSION pins the chart" "[[ \"\$HELM_ARGS\" == *'--version 12.7.0'* ]]"
 
 # gitea_wait_ready: a stubbed clock that ticks once per call, so neither path
