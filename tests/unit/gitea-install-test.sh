@@ -46,6 +46,17 @@ check "nothing else names the password key on argv" "[[ \"\$HELM_ARGS\" != *'git
   kubectl() { return 0; }
   gitea_install_seed ) >/dev/null 2>&1; rc=$?
 check "a failing helm returns its status under errexit" "[[ $rc -eq 3 ]]"
+# A failing jq under a caller without pipefail (bootstrap.sh): helm must not
+# run on an empty values document and report success with no password set.
+JQ_FAIL_HELM=$(mktemp); trap 'rm -f "$HELM_LOG" "$HELM_IN" "$JQ_FAIL_HELM"' EXIT
+# shellcheck disable=SC2329
+( set -e; set +o pipefail
+  jq() { return 5; }
+  helm() { [[ "$1" == upgrade ]] || return 0; echo ran > "$JQ_FAIL_HELM"; cat >/dev/null; return 0; }
+  kubectl() { return 0; }
+  gitea_install_seed ) >/dev/null 2>&1; rc=$?
+check "a failing jq fails the install" "[[ $rc -ne 0 ]]"
+check "a failing jq never reaches helm" "[[ ! -s \"\$JQ_FAIL_HELM\" ]]"
 
 GITEA_CHART_VERSION=12.7.0
 gitea_install_seed
