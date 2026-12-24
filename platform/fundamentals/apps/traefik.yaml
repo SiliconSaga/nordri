@@ -45,6 +45,15 @@ spec:
             http:
               encodedCharacters:
                 allowEncodedHash: true
+            # Traefik 3 reads the WHOLE request, body included, within
+            # readTimeout, and defaults it to 60s. A Gradle publish of a large
+            # artifact to Artifactory, or a Jenkins upload, can take longer on a
+            # slow link and gets cut mid-body. The nginx ingress these hosts are
+            # leaving allowed 600s; same budget here. writeTimeout stays at its
+            # default (none) and idleTimeout at 180s.
+            transport:
+              respondingTimeouts:
+                readTimeout: 600s
   destination:
     server: https://kubernetes.default.svc
     namespace: kube-system
