@@ -78,11 +78,15 @@ hydrate_push_tree() {
             # Both directions: a 644 entry marked executable on disk (a stray
             # chmod on a Linux checkout) goes back to 100644 the same way. Only
             # paths the snapshot has: the index can name a file the checkout no
-            # longer holds.
+            # longer holds. Only regular files get a mode: a tracked file the
+            # checkout replaced with a directory (or a symlink) of the same name
+            # is still a 100644 entry, and --chmod on it stops with "is a
+            # directory".
             while IFS= read -r -d '' entry; do
                 path="${entry#*$'\t'}"
                 [[ -e "$path" || -L "$path" ]] || continue
                 printf '%s\0' "$path" >> "$tracked"
+                [[ -f "$path" && ! -L "$path" ]] || continue
                 case "$entry" in
                     100755*) printf '%s\0' "$path" >> "$execs" ;;
                     100644*) printf '%s\0' "$path" >> "$plains" ;;

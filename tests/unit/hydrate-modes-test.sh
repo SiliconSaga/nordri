@@ -99,4 +99,20 @@ check "a tracked file matching .gitignore does not stop the hydration" "[[ $rc -
 check "the tracked ignored file reaches the seed with its index mode" "[[ \"\$(git -C \"\$work/seed/org/ignrepo.git\" ls-tree main tools/keep.sh | cut -c1-6)\" == 100755 ]]"
 check "an untracked ignored file still stays behind" "! git -C \"\$work/seed/org/ignrepo.git\" ls-tree main scratch.log | grep -q scratch.log"
 
+# A tracked file replaced on disk by a directory of the same name (deleted but
+# not staged) is still a 100644 index entry, and the snapshot holds the
+# directory. The mode pass must skip it, not stop on "is a directory".
+dsrc="$work/dsrc"; mkdir -p "$dsrc"
+git -C "$dsrc" init -q
+echo one > "$dsrc/cfg"; echo keep > "$dsrc/keep.txt"
+git -C "$dsrc" add .
+git -C "$dsrc" -c user.email=t@t -c user.name=t commit -q -m init
+rm "$dsrc/cfg"; mkdir "$dsrc/cfg"; echo inner > "$dsrc/cfg/inner.txt"
+git init -q --bare "$work/seed/org/dirrepo.git"
+ddst="$work/ddst"; mkdir -p "$ddst"
+hydrate_prepare_tree "$dsrc" "$ddst" || { echo "prepare failed"; exit 1; }
+hydrate_push_tree "$ddst" org dirrepo "snapshot" "$(git -C "$dsrc" rev-parse HEAD)" "$dsrc" >/dev/null 2>&1; rc=$?
+check "a tracked file replaced by a directory does not stop the hydration" "[[ $rc -eq 0 ]]"
+check "the directory's contents reach the seed" "[[ \"\$(git -C \"\$work/seed/org/dirrepo.git\" ls-tree main cfg/inner.txt | cut -c1-6)\" == 100644 ]]"
+
 echo "---"; [ "$fails" -eq 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }
