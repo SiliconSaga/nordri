@@ -34,11 +34,23 @@ gitea_install_seed() {
     helm repo add gitea-charts https://dl.gitea.io/charts/ >/dev/null 2>&1 || true
     helm repo update gitea-charts >/dev/null
     kubectl create namespace gitea --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-    helm upgrade --install gitea gitea-charts/gitea \
+    # The password goes to helm as a values document on stdin (`-f -`): a
+    # process's argv is readable by every local user (ps, /proc), and a
+    # temporary file outlives an interrupted run. jq builds the document (JSON
+    # is YAML) from its own stdin, so the password is on no argv anywhere.
+    # The document is captured first and checked: callers run without
+    # pipefail, and a failed jq in a single pipeline would leave helm an empty
+    # document and the function helm's success. printf is a builtin, so the
+    # captured document is still on no argv.
+    command -v jq >/dev/null 2>&1 || { echo "❌ jq is required to install the seed Gitea." >&2; return 1; }
+    local values_doc
+    values_doc=$(printf '%s' "$GITEA_PASS" | jq -Rs '{gitea:{admin:{password:.}}}') \
+      || { echo "❌ jq could not build the seed Gitea values document." >&2; return 1; }
+    printf '%s' "$values_doc" | helm upgrade --install gitea gitea-charts/gitea \
       --namespace gitea \
       ${version_args[@]+"${version_args[@]}"} \
+      -f - \
       --set-string gitea.admin.username="$GITEA_USER" \
-      --set-string gitea.admin.password="$GITEA_PASS" \
       --set persistence.enabled=false \
       --set postgresql-ha.enabled=false \
       --set postgresql.enabled=false \
